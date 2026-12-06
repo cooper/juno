@@ -372,6 +372,12 @@ Note that, in addition to politely asking a user to join, invitations can also
 override certain restrictions which could have otherwise prevented a user from
 joining such as user limit (+l), keyword (+k), and join throttle (+j).
 
+The module provides the IRCv3
+[`invite-notify`](https://ircv3.net/specs/extensions/invite-notify)
+capability. Members of the channel with this capability who could invite users
+themselves are told about invitations. Only members on the invited user's server
+are told.
+
 ## Channel::JoinThrottle
 
 __Channel::JoinThrottle__ adds a channel join rate limit (+j).
@@ -867,7 +873,9 @@ Example response
 **Monitor** provides a mechanism by which users can subscribe to client
 availability notifications. Its intention is to replace the legacy `ISON` query.
 This implementation complies with the
-[IRCv3.2 monitor specification](http://ircv3.net/specs/core/monitor-3.2.html).
+[IRCv3 monitor specification](https://ircv3.net/specs/extensions/monitor).
+The size of the monitor list is limited by the `max_monitor` option of the
+user's connection class, which is advertised as `MONITOR` in `RPL_ISUPPORT`.
 
 The module adds one command, MONITOR, which itself has a number of subcommands.
 
@@ -939,9 +947,12 @@ SETNAME :<new real name>
 ```
 * __new real name__ - the new real name to set.
 
-The SETNAME command requires the `setname` capability to be enabled. When a user
-changes their real name, all other users with the `setname` capability enabled
-will be notified of the change.
+SETNAME works whether or not the client has negotiated the `setname` capability.
+A client with the capability gets the SETNAME back as confirmation, or
+`FAIL SETNAME INVALID_REALNAME` if the name is empty or longer than the
+`realname` limit in the [`[ limit ]`](config.md#maximum-values) block (advertised as
+`NAMELEN` in `RPL_ISUPPORT`). Users with the capability who share a channel with
+the user are told about the change.
 
 This extension follows the [IRCv3 setname specification](https://ircv3.net/specs/extensions/setname).
 
@@ -991,13 +1002,20 @@ TEH TRANSLAYTED MESSUJ WILL ALSO BE ECHOD BACK 2 TEH SOURCE USR.
 **Utf8Only** enforces UTF-8 encoding on the network by validating all incoming
 messages from clients. Enabling it is preferred for modern IRC clients.
 
-When this module is loaded, all incoming messages are validated to ensure they
-contain valid UTF-8. If a message contains invalid UTF-8, it will be modified
-to remove or replace the invalid sequences, and the client will receive a warning
-notification.
+When this module is loaded, every message from a client must be valid UTF-8.
+A message which is not is rejected with
+`FAIL <command> INVALID_UTF8 :<description>`, or a server notice for clients
+without the `standard-replies` capability.
+
+Servers without the module, such as TS6 servers, can still send invalid UTF-8.
+It is relayed to other servers unchanged, so that channel names and the like
+stay the same across the network, but it never reaches clients: invalid
+sequences are replaced with U+FFFD, and message tags with invalid values are
+dropped.
 
 The module adds `UTF8ONLY` to the server's `RPL_ISUPPORT` tokens to indicate that
-UTF-8 encoding is enforced on the network.
+UTF-8 encoding is enforced on the network. See the
+[IRCv3 UTF8ONLY specification](https://ircv3.net/specs/extensions/utf8-only).
 
 This helps maintain consistent character encoding across the network and prevents
 encoding-related display issues.

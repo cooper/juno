@@ -186,6 +186,8 @@ modules, see [this document](modules.md).
         # Extras
 
         Monitor                     # IRCv3 client availability notifications
+        #Setname                    # IRCv3 real name changes (SETNAME)
+        #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
         DNSBL                       # Built-in host blacklist checking
         #LOLCAT                     # SPEEK LIEK A LOLCATZ!
 
@@ -206,7 +208,11 @@ Limits and maximum lengths.
         channelname = 50                            # channel names
         away        = 100                           # away messages
         key         = 50                            # channel keys
-        
+        realname    = 100                           # real names
+
+The `realname` limit applies to the `USER` command and [`SETNAME`](modules.md#setname).
+Longer real names are truncated by `USER` and rejected by `SETNAME`.
+
 ## Classes
 
 Connection classes are used for both users and servers.

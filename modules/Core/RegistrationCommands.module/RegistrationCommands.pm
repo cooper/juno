@@ -18,7 +18,7 @@ package M::Core::RegistrationCommands;
 use warnings;
 use strict;
 use 5.010;
-use utils qw(col keys_values);
+use utils qw(col keys_values cut_to_limit);
 
 our ($api, $mod, $pool, $me);
 
@@ -52,13 +52,19 @@ sub init {
 ### CAPABILITIES ###
 ####################
 
+my %cap_subcommands = (
+    LS   => \&cap_ls,
+    LIST => \&cap_list,
+    REQ  => \&cap_req,
+    END  => \&cap_end
+);
+
 # handle a CAP.
 sub rcmd_cap {
-    my ($conn, $event, @args) = @_;
-    my $subcmd = lc shift @args;
+    my ($conn, $event, $subcmd, @args) = @_;
 
     # handle the subcommand.
-    if (my $code = __PACKAGE__->can("cap_$subcmd")) {
+    if (my $code = $cap_subcommands{ uc $subcmd }) {
         return $code->($conn, $event, @args);
     }
 
@@ -67,34 +73,36 @@ sub rcmd_cap {
 
 }
 
+# CAP LS or REQ during registration: postpone it until CAP END.
+sub _cap_suspend {
+    my $conn = shift;
+    return if $conn->{type} || $conn->{cap_suspend}++;
+    $conn->reg_wait('cap');
+}
+
 # CAP LS: display the server's available caps.
 sub cap_ls {
     my ($conn, $event, @args) = @_;
+    _cap_suspend($conn);
 
     # weed out disabled capabilities
     my @flags = grep { $pool->has_cap($_)->{enabled} }
         $pool->capabilities;
 
-    # IRCv3 version
-    if ($args[0] && $args[0] !~ m/\D/) {
-        $conn->{cap_version} ||= $args[0];
-    }
+    # IRCv3 version. the highest one the client has sent is kept,
+    # but the reply is for the version in this request.
+    my $version = defined $args[0] && $args[0] =~ m/^\d+$/ ? $args[0] : 0;
+    $conn->{cap_version} = $version
+        if $version > ($conn->{cap_version} || 0);
 
-    # first LS - postpone registration.
-    if (!$conn->{cap_suspend}) {
-        $conn->{cap_suspend}++;
-        $conn->reg_wait('cap');
-    }
-
-    # version >=302
+    # with version 302, cap-notify is enabled implicitly and can't be disabled
     if (($conn->{cap_version} || 0) >= 302) {
-
-        # cap-notify becomes enabled implicitly,
-        # and when 302 is provided, it is sticky for this user
         $conn->add_cap('cap-notify');
         $conn->{cap_sticky}{'cap-notify'} = 1;
+    }
 
-        # add values when present
+    # add values when present
+    if ($version >= 302) {
         @flags = map {
             my $value = $pool->has_cap($_)->{value};
             length $value ? "$_=$value" : $_;
@@ -114,57 +122,41 @@ sub cap_list {
 # CAP REQ: client requests a capability.
 sub cap_req {
     my ($conn, $event, @args) = @_;
+    _cap_suspend($conn);
 
-    # postpone registration.
-    if (!$conn->{cap_suspend}) {
-        $conn->{cap_suspend}++;
-        $conn->reg_wait('cap');
-    }
-
-    # handle each capability.
-    my (@add, @remove, $nak);
+    # handle each capability, from left to right.
+    my (%want, $nak);
     foreach my $item (map { split / / } @args) {
         $item = col($item);
         my ($m, $flag) = ($item =~ m/^([-]?)(.+)$/);
         next unless length $flag;
 
-        # no such flag, or the capability is not enabled
+        # no such flag, or the capability is not enabled.
+        # capability names are case-sensitive.
         my $cap = $pool->has_cap($flag);
-        if (!$cap || !$cap->{enabled}) {
+        if (!$cap || !$cap->{enabled} || $cap->{name} ne $flag) {
             $nak++;
             last;
         }
 
-        # in case the case is wrong
-        $flag = $cap->{name};
-
-        # requesting to remove it
-        if ($m eq '-') {
-
-            # attempted to remove a sticky flag
-            if ($cap->{sticky} || $conn->{cap_sticky}{$flag}) {
-                $nak++;
-                last;
-            }
-
-            push @remove, $flag;
-            next;
+        # attempted to remove a sticky flag
+        if ($m eq '-' && ($cap->{sticky} || $conn->{cap_sticky}{$flag})) {
+            $nak++;
+            last;
         }
 
-        # adding
-        push @add, $flag;
+        $want{$flag} = $m ne '-';
     }
 
     # sending NAK; don't change anything.
-    my $cmd = 'ACK';
     if ($nak) {
-        $cmd = 'NAK';
-        @add = @remove = ();
+        $conn->early_reply(CAP => "NAK :@args");
+        return;
     }
 
-    $conn->add_cap(@add);
-    $conn->remove_cap(@remove);
-    $conn->early_reply(CAP => "$cmd :@args");
+    $conn->add_cap(grep { $want{$_} } keys %want);
+    $conn->remove_cap(grep { !$want{$_} } keys %want);
+    $conn->early_reply(CAP => "ACK :@args");
 }
 
 # CAP END: capability negotiation complete.
@@ -216,7 +208,7 @@ sub rcmd_user {
     }
 
     $conn->{ident} = $args[0];
-    $conn->{real}  = $args[3];
+    $conn->{real}  = cut_to_limit('realname', $args[3]);
     $conn->fire(reg_user => @args[0,3]);
     $conn->reg_continue('id2');
 }

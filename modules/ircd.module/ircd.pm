@@ -281,10 +281,14 @@ sub startup_error {
 }
 
 # loop indefinitely
+# an exception in the event loop is reported and the loop continues.
+# loop_once() can return false without an error, so check the eval itself.
 sub loop {
     while (1) {
-        eval { $loop->loop_once(undef) } or
-            notice(event_loop_error => $@ || 'unknown error occurred in the event loop');
+        next if eval { $loop->loop_once(undef); 1 };
+        my $err = $@ || 'unknown error';
+        chomp $err;
+        notice(exception => "Event loop: $err") or L("Event loop: $err");
     }
 }
 
@@ -894,18 +898,51 @@ sub handle_data {
                 return;
             }
 
+            # too much tag data. the line is rejected, not truncated.
+            my $line = delete $conn->{current_line};
+            delete @$conn{'tag_bytes', 'tags_open'};
+            if (delete $conn->{tags_too_long}) {
+                $conn->numeric('ERR_INPUTTOOLONG');
+                next;
+            }
+
             # no error. handle this data.
-            $conn->handle(delete $conn->{current_line});
+            $conn->handle($line);
             $length = 0;
 
             next;
         }
 
+        # skip the rest of a line with too much tag data,
+        # but not past the most that a line can have.
+        if ($conn->{tags_too_long}) {
+            next if ++$conn->{tag_bytes} <= 4096 + $max_in_line;
+            $conn->done("Exceeded $max_in_line bytes in line");
+            return;
+        }
+
         # even if this is an unwanted character, count it toward limit.
         $length++;
 
+        # message tags from clients have a limit of their own: 4094 bytes of
+        # tag data, plus the '@' and the space after them. they don't count
+        # toward the limit for the rest of the line. as in the parser, any
+        # whitespace ends them. unwanted characters aren't kept, so they
+        # aren't counted as tag data either.
+        # https://ircv3.net/specs/extensions/message-tags#size-limit
+        if (!$is_server && $char ne "\0" && $char ne "\r" &&
+          ($conn->{tags_open} || $length == 1 && $char eq '@')) {
+            $conn->{tags_open} = $char !~ m/\s/;
+            if (++$conn->{tag_bytes} > 4096) {
+                $conn->{tags_too_long} = 1;
+                delete $conn->{current_line};
+                next;
+            }
+        }
+
         # line too long.
-        if ($length == $overflow_1line && !$is_server) {
+        if ($length - ($conn->{tag_bytes} || 0) >= $overflow_1line &&
+          !$is_server) {
             $conn->done("Exceeded $max_in_line bytes in line");
             return;
         }
@@ -1087,20 +1124,21 @@ sub signalhup {
 # handle a PIPE
 sub signalpipe { }
 
-# handle a warning
+# handle a warning. these go to local opers only, as some can be caused by
+# clients and would be too noisy to send to the whole network.
 sub WARNING {
     my $warn = shift;
     return if $disable_warnings;
     chomp $warn;
-    ircd->can('gnotice') && $::notice_warnings ?
-    gnotice(perl_warning => $warn)             :
-    L($warn);
+    ircd->can('notice') && $::notice_warnings &&
+        notice(perl_warning => $warn) or L($warn);
 }
 
-# handle uncaught exceptions
+# handle uncaught exceptions. $^S is undefined while compiling (such as when a
+# module is loaded, which handles its own errors) and true inside an eval.
 sub DIE {
     my $err = shift;
-    return if $^S; # don't catch during eval
+    return if $^S || !defined $^S;
     chomp $err;
     ircd->can('gnotice') && $::notice_dies ?
     gnotice(exception => "DIE: $err") :

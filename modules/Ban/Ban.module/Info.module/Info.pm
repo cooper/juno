@@ -375,7 +375,7 @@ sub deactivate_timer {
 # notify opers of a new ban
 sub notify_new {
     my ($ban, $source) = @_;
-    my @user = $source if $source->isa('user') && $source->is_local;
+    my @user = $source->isa('user') && $source->is_local ? $source : ();
     notice(@user, $ban->type =>
         ucfirst $ban->hr_ban_type,
         $ban->{match},
@@ -389,7 +389,7 @@ sub notify_new {
 # notify opers of a deleted ban
 sub notify_delete {
     my ($ban, $source) = @_;
-    my @user = $source if $source->isa('user') && $source->is_local;
+    my @user = $source->isa('user') && $source->is_local ? $source : ();
     notice(@user, "$$ban{type}_delete" =>
         ucfirst $ban->hr_ban_type,
         $ban->{match},

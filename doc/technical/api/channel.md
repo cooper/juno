@@ -756,9 +756,9 @@ Local version.
 
 Sends a message to local members and uplinks with members in the channel.
 
-* __command__ - `PRIVMSG` or `NOTICE`
+* __command__ - `PRIVMSG`, `NOTICE`, or `TAGMSG`
 * __source__ - user or server sending the message
-* __message__ - message text
+* __message__ - message text. ignored for `TAGMSG`
 * __opts__ - _optional_, additional options
 
 __%opts__ - all are optional
@@ -790,6 +790,19 @@ message. if it is present, `atserv_nick` must also exist
 
 * __min_level__ - a status level which this message is directed to. the message
 will be sent to users with the prefix; e.g. `@#channel` or `+#channel`
+
+* __source_msg__ - the message object as it was received, if any. its
+client-only tags are relayed, and if it came from a server, its `msgid` and
+`time` are kept
+
+* __tags__ - message tags to use instead of those determined from `source_msg`
+(see [`message::privmsgnotice_tags()`](message.md#messageprivmsgnotice_tagssource-source_msg))
+
+* __echo__ - if true, a local source user sees the message as it was sent, even
+without the `echo-message` capability
+
+Every copy of the message has the same tags, including the copy a source user
+with `echo-message` gets back.
 
 ### $channel->do_privmsgnotice_local
 

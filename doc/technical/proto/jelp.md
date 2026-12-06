@@ -84,10 +84,10 @@ overall message size when they are not present). More often, however, it is used
 to introduce new fields without breaking compatibility with existing
 implementations.
 
-This idea is borrowed from an extension of the IRC client protocol, IRCv3.2
-[message-tags](http://ircv3.net/specs/core/message-tags-3.2.html). The JELP
+This idea is borrowed from an extension of the IRC client protocol, IRCv3
+[message-tags](https://ircv3.net/specs/extensions/message-tags). The JELP
 implementation of message tags is compatible with that specification in all
-respects, except that the IRCv3 limitation of 512 bytes does not apply.
+respects, except that the IRCv3 size limits do not apply.
 
 ## Propagation
 
@@ -244,8 +244,8 @@ Changes a user's realname (gecos).
 
 Clients with the `setname` IRCv3 capability will see this message.
 
-Note: Realname changes can also be communicated via [`USERINFO`](#userinfo)
-using the `real` tag.
+Note: juno accepts SETNAME but sends realname changes with
+[`USERINFO`](#userinfo) using the `real` tag.
 
 ### BURST
 
@@ -499,12 +499,20 @@ Sends a message.
 [Propagation](#propagation): _conditional_
 
 ```
-:<source> PRIVMSG <target> :<message>
+[@msgid=<id>;time=<time>;<client tags>] :<source> PRIVMSG <target> :<message>
 ```
 
+* __id__ - _optional_, the IRCv3 [message ID](https://ircv3.net/specs/extensions/message-ids)
+* __time__ - _optional_, the time the message was sent, in the IRCv3
+  [server-time](https://ircv3.net/specs/extensions/server-time) format
+* __client tags__ - _optional_, IRCv3 client-only tags (those starting with `+`)
 * __source__ - user or server sending the message
 * __target__ - message target, see below
 * __message__ - message text
+
+The `msgid` and `time` are chosen by the server where the message originated.
+Other servers relay them unchanged, so every copy of the message has the same
+ones. If they are missing, the receiving server makes new ones.
 
 `<target>` can be any of the following:
 
@@ -531,6 +539,21 @@ Sends a message.
   - Unimplemented
   - [Propagation](#propagation): _broadcast_
   - Only allowed to IRC operators
+
+### TAGMSG
+
+Sends an IRCv3 [`TAGMSG`](https://ircv3.net/specs/extensions/message-tags#the-tagmsg-tag-only-message),
+a message with tags but no text.
+
+[Propagation](#propagation): _conditional_
+
+```
+@msgid=<id>;time=<time>;<client tags> :<source> TAGMSG <target>
+```
+
+Equivalent to [`PRIVMSG`](#privmsg) in all ways other than the command name and
+the lack of a message parameter. It is only delivered to clients with the
+`message-tags` capability. Servers that don't support it can ignore it.
 
 ### QUIT
 
@@ -933,13 +956,11 @@ Remove the user from the channel and acknowledge the change by broadcasting a
 
 Forces the changing of one or more user fields.
 
-Propagation: _one-to-one_
+[Propagation](#propagation): _broadcast_
 
 See [`USERINFO`](#userinfo) for fields.
 
-The receiver may accept or reject any of the changes. Acknowledge those which
-were accepted with a [`USERINFO`](#userinfo) message broadcast to all servers
-including the one which issued `FUSERINFO`.
+Each server applies the changes and passes the message on.
 
 ### INFO
 

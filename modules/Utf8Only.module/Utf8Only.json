@@ -1,9 +1,10 @@
 {
-	"name": "Utf8Only",
-	"description": "Enforces UTF-8 encoding on the network",
-	"version": "1.0",
-	"author": {
-		"name": "juno",
-		"website": "https://github.com/cooper/juno"
-	}
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "description" : "Enforces UTF-8 encoding on the network",
+   "name" : "Utf8Only",
+   "package" : "M::Utf8Only",
+   "version" : "1.01"
 }

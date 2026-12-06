@@ -76,6 +76,14 @@ sudo apt-get install build-essential libssl-dev zlib1g-dev
 cpanm --sudo IO::Async IO::Async::SSL IO::Socket::IP Socket::GetAddrInfo JSON JSON::XS DBD::SQLite
 ```
 
+Alternatively, once you've cloned the repository (below), you can install the
+modules listed in the `cpanfile` into `local/` within it. `./juno` uses them
+automatically:
+
+```bash
+cpanm -L local --installdeps .
+```
+
 Once you've installed the appropriate Perl packages, **clone the repository**:
 
 ```bash

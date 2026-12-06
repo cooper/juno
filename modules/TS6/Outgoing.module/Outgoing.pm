@@ -582,6 +582,9 @@ sub etb {
 sub privmsgnotice {
     my ($to_server, $cmd, $source, $target, $message, %opts) = @_;
 
+    # TS6 has no message tags, so TAGMSG would be meaningless.
+    return if $cmd eq 'TAGMSG';
+
     # complex stuff
     return &privmsgnotice_opmod         if $opts{op_moderated};
     return &privmsgnotice_smask         if defined $opts{serv_mask};
@@ -591,10 +594,6 @@ sub privmsgnotice {
     $target or return;
     my $id  = ts6_id($source);
     my $tid = ts6_id($target);
-    
-    # tagmsg has no message
-    return ":$id $cmd $tid" if $cmd eq 'TAGMSG';
-
     ":$id $cmd $tid :$message"
 }
 
@@ -938,6 +937,8 @@ sub realhost {
 # SETNAME
 #
 # IRCv3 setname
+# encap only
+# encap target: *
 # source:       user
 # propagation:  broadcast
 # parameters:   new realname
@@ -945,7 +946,7 @@ sub realhost {
 sub setname {
     my ($to_server, $user, $new_real) = @_;
     my $uid = ts6_id($user);
-    ":$uid SETNAME :$new_real"
+    ":$uid ENCAP * SETNAME :$new_real"
 }
 
 # SAVE
@@ -1114,16 +1115,25 @@ sub _update_user {
     my @needed = qw(nick ident host nick_time account);
     if (scalar(grep { defined $fields{$_} } @needed) == @needed) {
         undef $fields{account} if $fields{account} eq '*';
-        return signon($to_server, $user, @fields{@needed});
+        push @lines, signon($to_server, $user, @fields{@needed});
     }
 
     # host changed
-    push @lines, chghost(
-        $to_server,
-        $source_serv || $user->{server},        # source server
-        $user,                                  # the user
-        safe_host($fields{host}, $to_server)    # TS6-safe new visible host
-    ) if length $fields{host};
+    elsif (length $fields{host}) {
+        push @lines, chghost(
+            $to_server,
+            $source_serv || $user->{server},        # source server
+            $user,                                  # the user
+            safe_host($fields{host}, $to_server)    # TS6-safe new visible host
+        );
+    }
+
+    # realname or real host changed
+    push @lines, setname($to_server, $user, $fields{real})
+        if length $fields{real};
+    push @lines, realhost($to_server, $user,
+        safe_host($fields{real_host}, $to_server)
+    ) if length $fields{real_host};
 
     return @lines;
 }

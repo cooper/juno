@@ -149,14 +149,19 @@ our %ts6_incoming_commands = (
         code   => \&chghost
     },
     ENCAP_CHGHOST => {
-                  # :uid ENCAP   serv_mask  CHGHOST  new_host
-        params => '-source(user) *          skip     *',
-        code   => \&ENCAP_CHGHOST
+                  # :source ENCAP serv_mask CHGHOST uid  new_host
+        params => '-source    *         skip    user *',
+        code   => \&encap_chghost
     },
     SETNAME => {
                   # :uid SETNAME :new_realname
         params => '-source(user)          :',
         code   => \&setname
+    },
+    ENCAP_SETNAME => {
+                  # :uid ENCAP   serv_mask  SETNAME  :new_realname
+        params => '-source(user) *          skip     :',
+        code   => \&encap_setname
     },
     SQUIT => {
                   # :sid SQUIT     sid    :reason
@@ -266,7 +271,7 @@ our %ts6_incoming_commands = (
     ENCAP_SNOTE => {
                   # :sid ENCAP     serv_mask SNOTE    letter :message
         params => '-source(server) *         skip     *      *',
-        code   => \&realhost
+        code   => \&snote
     },
     KNOCK => {
                   # :uid KNOCK   channel
@@ -671,10 +676,8 @@ sub sjoin {
 #
 sub privmsgnotice {
     my ($server, $msg, $source, $command, $target, $message) = @_;
-    my $is_tagmsg = $command eq 'TAGMSG';
-    $message //= '';
     return server::protocol::handle_privmsgnotice(
-        @_[0..5],
+        @_[0..4], $message // '',
         channel_lookup  => sub { $pool->lookup_channel(shift)     },
         atserv_lookup   => sub { $pool->lookup_server_name(shift) },
         user_lookup     => \&user_from_ts6,
@@ -683,8 +686,7 @@ sub privmsgnotice {
         opmod_prefix    => '=',
         smask_prefix    => '$$',
         chan_prefixes   => [ keys %{ $server->{ircd_prefixes} || {} } ],
-        chan_lvl_lookup => sub { level_from_prefix_ts6($server, shift) },
-        tagmsg          => $is_tagmsg
+        chan_lvl_lookup => sub { level_from_prefix_ts6($server, shift) }
     );
 }
 
@@ -1307,37 +1309,34 @@ sub chghost {
 }
 
 sub encap_chghost {
-    my ($server, $msg, $user, $serv_mask, $new_host) = @_;
+    my ($server, $msg, $source, $serv_mask, $user, $new_host) = @_;
     $msg->{encap_forwarded}++;
-    return chghost(@_[0..2], $new_host);
+    return chghost($server, $msg, $source, $user, $new_host);
 }
 
 # SETNAME
 #
 # IRCv3 setname
+# encap target: *
 # source:       user
 # parameters:   new realname
 #
+# this is sent as ENCAP SETNAME, but plain SETNAME is accepted too.
+#
 sub setname {
     my ($server, $msg, $user, $new_real) = @_;
-
-    # same as current realname.
-    return if $user->{real} eq $new_real;
-
-    # update the realname.
-    $user->{real} = $new_real;
-
-    # send SETNAME to local users with the capability.
-    $user->send_to_channels(
-        "SETNAME :$new_real",
-        cap     => 'setname',
-        myself  => 1
-    );
+    $user->do_setname_local($new_real) or return;
 
     # broadcast to other servers.
     $msg->broadcast(setname => $user, $new_real);
 
     return 1;
+}
+
+sub encap_setname {
+    my ($server, $msg, $user, $serv_mask, $new_real) = @_;
+    $msg->{encap_forwarded}++;
+    return setname(@_[0..2], $new_real);
 }
 
 # SQUIT

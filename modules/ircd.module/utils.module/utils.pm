@@ -261,8 +261,15 @@ sub cut_to_limit {
 sub cut_to_length {
     my ($limit, $string) = @_;
     return $string unless defined $limit;
-    my $overflow = length($string) - $limit;
-    $string = substr $string, 0, -$overflow if length $string > $limit;
+    return $string if length $string <= $limit;
+    $string = substr $string, 0, $limit;
+
+    # don't leave part of a UTF-8 character at the end.
+    if (!utf8::is_utf8($string) && $string =~ m/([\xC0-\xF7])([\x80-\xBF]*)\z/) {
+        my $need = ord $1 >= 0xF0 ? 3 : ord $1 >= 0xE0 ? 2 : 1;
+        substr($string, -1 - length $2) = '' if length $2 < $need;
+    }
+
     return $string;
 }
 

@@ -127,7 +127,7 @@ sub new_server {
     my $loc  = $server->location;
     my $ircd = $loc->{ircd} == -1 ?
         $loc->{ircd_name} : v('SNAME').' '.$loc->{ircd};
-    my $proto = $loc->{link_type}.$loc->{proto};
+    my $proto = ($loc->{link_type} // '').($loc->{proto} // '');
 
     notice(new_server =>
         $server->notice_info,

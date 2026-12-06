@@ -99,11 +99,21 @@ sub connect_server {
 sub _establish_connection {
     my ($server_name, $timer, %serv) = @_;
 
+    # the address option may be a list of addresses and/or wildcard masks
+    # (it is also used to accept incoming connections). connect to the first
+    # one which is not a mask.
+    my ($addr) = grep !/[*?]/,
+        ref $serv{address} ? @{ $serv{address} } : $serv{address};
+    if (!length $addr) {
+        notice(connect_fail => $server_name, 'No address to connect to');
+        return;
+    }
+
     #%s (%s) on port %d (Attempt %d)
     if ($timer) {
         my $attempt = ++$timer->{_attempt};
         notice(connect_attempt =>
-            $server_name, $serv{address}, $serv{port}, $attempt
+            $server_name, $addr, $serv{port}, $attempt
         );
     }
 
@@ -129,10 +139,10 @@ sub _establish_connection {
     # create a future that attempts to connect.
     my $connect_future = $::loop->$connect(
         addr => {
-            family   => index($serv{address}, ':') != -1 ? 'inet6' : 'inet',
+            family   => index($addr, ':') != -1 ? 'inet6' : 'inet',
             socktype => 'stream',
             port     => $serv{port},
-            ip       => $serv{address}
+            ip       => $addr
         },
         @ircd::stream_opts,
         %ssl_opts

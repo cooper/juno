@@ -18,11 +18,21 @@ use strict;
 use utf8;
 
 use Scalar::Util 'blessed';
+use Time::HiRes ();
 use utils qw(trim col ref_to_list);
 
 our ($api, $mod, $pool, $me);
 our $TRUE = \'__TAG_TRUE__';
-our $msgid_counter = 0;
+our ($msgid_base, $msgid_counter);
+
+# tags which are sent only to clients with a specific capability.
+# every other tag (msgid, bot, client-only tags, etc.) requires message-tags.
+our %tag_caps = (
+    account => 'account-tag',
+    batch   => 'batch',
+    label   => 'labeled-response',
+    time    => 'server-time'
+);
 
 # message->new('data')
 # message->new(command => '', params => [], tags => {})
@@ -51,8 +61,7 @@ sub new {
 
     # parse data if provided
     $msg->parse if length $msg->{data};
- 
-    $msg->add_msgid;
+
     return $msg;
 }
 
@@ -76,21 +85,13 @@ sub parse {
         if (!$got_source && !$got_tags && $word_i == 0 && $$f_char_ref eq '@') {
             $$f_char_ref = '';
 
-            # separate tags by semicolon.
+            # separate tags by semicolon. if a key appears more than once,
+            # the last one wins. a tag without a value is a boolean.
             my %tags;
-            TAG: foreach my $tag (split /;/, $word) {
-
-                # does it have a value?
-                my $i = index $tag, '=';
-                if ($i != -1) {
-                    $tags{ substr $tag, 0, $i } =
-                        _parse_value(substr $tag, $i + 1);
-                    next TAG;
-                }
-
-                # no value; it's a boolean.
-                $tags{$tag} = $TRUE;
-
+            foreach my $tag (split /;/, $word) {
+                my ($key, $value) = split /=/, $tag, 2;
+                next if !length $key || $key eq '+';
+                $tags{$key} = defined $value ? _parse_value($value) : $TRUE;
             }
 
             ($got_tags, $msg->{tags}) = (1, \%tags);
@@ -147,72 +148,62 @@ my %escapes = (
     'r'  => "\r",   # \r = CR
     'n'  => "\n"    # \n = LF
 );
+my %r_escapes = reverse %escapes;
 
-# parse message tag values
+# parse message tag values.
+# an unknown escape is the character itself; a trailing \ is dropped.
 sub _parse_value {
-    my ($value, $escaped) = '';
-    for my $char (split //, shift) {
-        if ($escaped) {
-            $value .= $escapes{$char} // $char;
-            undef $escaped;
-            next;
-        }
-        if ($char eq '\\') {
-            $escaped++;
-            next;
-        }
-        $value .= $char;
-    }
+    my $value = shift;
+    $value =~ s{\\(.?)}{ $escapes{$1} // $1 }gse;
     return $value;
 }
 
 # escape message tag values
 sub _escape_value {
-    my ($in, $value) = (shift, '');
-    return $in if ref $in && $in == $TRUE;
-    my %r_escapes = reverse %escapes;
-    for my $char (split //, $in) {
-        if (my $e = $r_escapes{$char}) {
-            $value .= "\\$e";
-            next;
-        }
-        $value .= $char;
-    }
+    my $value = shift;
+    return $value if ref $value && $value == $TRUE;
+    $value =~ s/([; \\\r\n])/\\$r_escapes{$1}/g;
     return $value;
 }
 
+# can a tag be sent to this user or connection?
+sub _tag_visible {
+    my ($target, $tag) = @_;
+    return 1 if !$target;
+    return $target->has_cap($tag_caps{$tag} // 'message-tags');
+}
+
 # fetch or construct data
+#
+# $target is the user or connection that the data is being sent to, if any.
+# only the tags it has the capabilities for are included. with no target,
+# the data as it was received (if any) is returned, or else all tags are
+# included.
+#
 sub data {
-    my ($msg, $user) = @_;
-    return $msg->{data} if length $msg->{data};
+    my ($msg, $target) = @_;
+    return $msg->{data} if !$target && length $msg->{data};
     my @parts;
 
-    # message tags.
-    my @tags = keys %{ $msg->tags };
-    @tags = () if $user && @tags && !$user->has_cap('message-tags');
+    # message tags. tags from the server come before client-only tags.
+    my $tags = $msg->{tags} || {};
+    my @tags = sort {
+        (substr($a, 0, 1) eq '+') <=> (substr($b, 0, 1) eq '+') || $a cmp $b
+    } grep { defined $tags->{$_} && _tag_visible($target, $_) } keys %$tags;
+    push @parts, '@'.join ';', map {
+        my $value = $tags->{$_};
+        ref $value && $value == $TRUE ? $_ : "$_="._escape_value($value)
+    } @tags if @tags;
 
-    if (@tags) {
-        my ($t, $tagstr) = (0, '@');
-        foreach my $tag (@tags) {
-            my $value = $msg->tag($tag);
-            next if !defined $value;
-            $tagstr .= ref $value && $value == $TRUE ?
-                $tag : $tag.'='._escape_value($value);
-            $tagstr .= ';' unless $t == $#tags;
-            $t++;
-        }
-        push @parts, $tagstr;
+    # source. a string is used as-is.
+    my $source = $msg->{source};
+    if (blessed $source) {
+        $source = $msg->source; # connection -> user or server
+        my ($str, $changed) = $msg->_stringify($source);
+        $source = $changed             ? $str          :
+                  $source->can('full') ? $source->full : undef;
     }
-
-    # source.
-    if (defined(my $source = $msg->source)) {
-        if (blessed $source) {
-            my ($str, $changed) = $msg->_stringify($source);
-            $source = $changed   ? $str          :
-            $source->can('full') ? $source->full : $source;
-        }
-        push @parts, ":$source" if length $source;
-    }
+    push @parts, ":$source" if length $source;
 
     # command.
     push @parts, $msg->command if length $msg->command;
@@ -229,8 +220,9 @@ sub data {
         }
 
         # handle sentinel-prefixed final parameter.
-        $param = ":$param"
-            if $p == $#params && ($msg->{sentinel} || $param =~ m/\s+/);
+        # an empty final parameter needs the sentinel to survive.
+        $param = ":$param" if $p == $#params &&
+            ($msg->{sentinel} || !length $param || $param =~ m/^:|\s/);
 
         push @parts, $param if length $param;
         $p++;
@@ -251,89 +243,76 @@ sub reset_data {
 sub set_tag {
     my ($msg, $key, $val) = @_;
     $msg->reset_data;
-    if (!length $val) {
+    if (!defined $val) {
         delete $msg->{tags}{$key};
         return;
     }
     $msg->{tags}{$key} = $val;
 }
 
-# https://ircv3.net/specs/extensions/message-ids
-sub add_msgid {
-    my ($msg, $msgid) = @_;
-    
-    # don't overwrite existing msgid
-    return if $msg->tag('msgid');
-    
-    # generate msgid if not provided
-    if (!defined $msgid) {
-        $msgid_counter++;
-        $msgid_counter = 0 if $msgid_counter > 999999;
-        $msgid = sprintf('%s-%d-%06d', $me->id, time, $msgid_counter);
-    }
-    
-    $msg->set_tag(msgid => $msgid);
-    return $msgid;
-}
-
-# https://ircv3.net/specs/extensions/server-time
-sub add_time {
-    my ($msg, $time) = @_;
-    $time //= time;
-    
-    # format as iso 8601 with ms
-    my ($sec, $min, $hour, $mday, $mon, $year) = gmtime($time);
-    my $timestamp = sprintf('%04d-%02d-%02dT%02d:%02d:%02d.000Z',
-        $year + 1900, $mon + 1, $mday, $hour, $min, $sec);
-    
-    $msg->set_tag(time => $timestamp);
-    return $timestamp;
-}
-
-# https://ircv3.net/specs/extensions/labeled-response
-sub set_label {
-    my ($msg, $label) = @_;
-    return unless defined $label && length $label;
-    $msg->set_tag(label => $label);
-    return $label;
-}
-
-sub get_label {
-    my $msg = shift;
-    return $msg->tag('label');
-}
-
-sub is_client_tag {
-    my ($msg, $tag) = @_;
-    return substr($tag, 0, 1) eq '+';
-}
-
+# client-only tags (those starting with '+') as a list of key/value pairs
 sub client_tags {
-    my $msg = shift;
-    my %tags = %{ $msg->tags };
-    return map { $_ => $tags{$_} } grep { substr($_, 0, 1) eq '+' } keys %tags;
+    my $tags = shift->{tags} || {};
+    return map { $_ => $tags->{$_} } grep { substr($_, 0, 1) eq '+' } keys %$tags;
 }
 
-# https://ircv3.net/specs/extensions/bot-mode
-sub set_bot_tag {
-    my $msg = shift;
-    $msg->set_tag(bot => $TRUE);
-    return $msg;
+# a new message ID, unique across the network.
+# https://ircv3.net/specs/extensions/message-ids
+sub new_msgid {
+    $msgid_base //= sprintf '%s-%x', $me->id, Time::HiRes::time() * 1000;
+    return $msgid_base.'-'.++$msgid_counter;
 }
 
-sub is_bot {
-    my $msg = shift;
-    my $bot_tag = $msg->tag('bot');
-    return (ref $bot_tag && $bot_tag == $TRUE) || $bot_tag;
+# a time (the current time if omitted) as an IRCv3 timestamp.
+# https://ircv3.net/specs/extensions/server-time
+sub format_time {
+    my $time = shift // Time::HiRes::time();
+    my ($sec, $min, $hour, $mday, $mon, $year) = gmtime $time;
+    return sprintf '%04d-%02d-%02dT%02d:%02d:%02d.%03dZ',
+        $year + 1900, $mon + 1, $mday, $hour, $min, $sec,
+        ($time - int $time) * 1000;
+}
+
+# tags for a PRIVMSG, NOTICE, or TAGMSG, shared by every copy of it.
+#
+# $source_msg is the message as it was received, if any. a message from a
+# server keeps the msgid and time chosen by the originating server; a new
+# message gets new ones. client-only tags are kept from servers and from
+# clients which have negotiated message-tags.
+#
+sub privmsgnotice_tags {
+    my ($source, $source_msg) = @_;
+    my %in = $source_msg ? %{ $source_msg->tags } : ();
+    my $from_server = $source_msg && $source_msg->{_physical_server};
+    my $from_client = $source->isa('user') && $source->is_local &&
+        $source->has_cap('message-tags');
+
+    my %tags = (
+        ($source_msg && ($from_server || $from_client) ? $source_msg->client_tags : ()),
+        msgid => $from_server && !ref $in{msgid} && $in{msgid} || new_msgid(),
+        time  => $from_server && !ref $in{time}  && $in{time}  || format_time()
+    );
+
+    # these describe the source as this server knows it
+    if ($source->isa('user')) {
+        $tags{account} = $source->{account}{name} if $source->{account};
+        $tags{bot} = $TRUE if $source->is_mode('bot');
+    }
+
+    return \%tags;
 }
 
 # new message like this one
 sub copy {
-    return __PACKAGE__->new(data => shift->data)->reset_data;
+    my $msg = shift;
+    my $copy = bless { %$msg }, ref $msg;
+    $copy->{tags}   = { %{ $msg->{tags} || {} } };
+    $copy->{params} = [ $msg->params ];
+    return $copy->reset_data;
 }
 
 sub raw_cmd {    shift->{command}           }   # command
-sub command { uc shift->{command}           }   # UC'd command
+sub command { uc(shift->{command} // '')    }   # UC'd command
 sub tags    { shift->{tags}                 }   # message tags hashref
 sub tag     { shift->{tags}{+shift}         }   # fetch a tag value by key
 sub params  { @{ shift->{params} || [] }    }   # params list
@@ -356,13 +335,14 @@ sub source {
         # if not, assume the client protocol.
 
         # nickname lookup.
-        $source = $pool->lookup_user_nick($1) if $source =~ m/^(.+)!.*@.*/;
+        my $str = $source;
+        $source = $pool->lookup_user_nick($1) if $str =~ m/^(.+)!.*@.*/;
 
         # server lookup. fall back to nickname again
         # (e.g. :nick COMMAND w/o ident or host)
         $source ||=
-            $pool->lookup_server_name($source) ||
-            $pool->lookup_user_nick($source);
+            $pool->lookup_server_name($str) ||
+            $pool->lookup_user_nick($str);
 
         $msg->{source} = $source if $source;
         return $source;
@@ -439,10 +419,10 @@ sub parse_params {
 
     # check argument count.
     my @params = $msg->params;
-    my $local_user = $msg->source
-        if $msg->source && $msg->source->isa('user') && $msg->source->is_local;
+    my $local_user = $msg->source;
+    undef $local_user
+        unless $local_user && $local_user->isa('user') && $local_user->is_local;
     if (scalar @params < $required_parameters) {
-        my $user = $msg->source if $msg->source->isa('user');
         $local_user->numeric(ERR_NEEDMOREPARAMS => $msg->command)
             if $local_user;
         return (undef, 'Not enough parameters');
@@ -584,17 +564,18 @@ sub _objectify {
 
 # IRCv3.2 batch
 
+# a new batch reference tag
+sub new_batch_id {
+    $pool->{batch_i} //= 'AAAAAA';
+    return $pool->{batch_i}++;
+}
+
 # message->new_batch($batch_type, @batch_params)
 sub new_batch {
     my ($class, $batch_type, @batch_params) = @_;
-    
-    # determine ID
-    $pool->{batch_i} //= 'AAAAAA';
-    $pool->{batch_i} = 'aaaaaa' if $pool->{batch_i} gt 'ZZZZZZ';
-    $pool->{batch_i} = 'AAAAAA' if $pool->{batch_i} gt 'zzzzzz';
-    my $id = $pool->{batch_i}++;
-
+    my $id = new_batch_id();
     return __PACKAGE__->new(
+        source      => $me,
         command     => 'BATCH',
         params      => [ "+$id", $batch_type, @batch_params ],
         batch_id    => $id,
@@ -606,10 +587,14 @@ sub new_batch {
 sub end_batch {
     my $batch_msg = shift;
     my $end_batch_msg = __PACKAGE__->new(
+        source  => $me,
         command => 'BATCH',
-        params  => "-$$batch_msg{batch_id}"
+        params  => [ "-$$batch_msg{batch_id}" ]
     );
-    
+
+    # if the batch is nested, its end belongs to the same outer batch
+    $end_batch_msg->set_batch($batch_msg->{batch});
+
     # tell every user who we sent the start verb to that it's over
     foreach my $uid (keys %{ $batch_msg->{sent_batch} }) {
         my $user = $pool->lookup_user($uid) or next;
@@ -858,7 +843,14 @@ sub reply {
     $msg->source->send(@_);
 }
 
-sub reply_std  { shift->source->sendstd(@_) }
+# reply with a standard reply (servers have none)
+sub reply_std {
+    my $msg = shift;
+    my $source = $msg->source or return;
+    return if !$source->can('sendstd');
+    $source->sendstd(@_);
+}
+
 sub reply_note { shift->reply_std('NOTE', @_) }
 sub reply_warn { shift->reply_std('WARN', @_) }
 sub reply_fail { shift->reply_std('FAIL', @_) }

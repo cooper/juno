@@ -487,10 +487,9 @@ sub get_mask_changed {
 
         # new host might have a set by
         if ($new_host ne $user->{host}) {
-            $user->numeric(
-                length $set_by ? 'RPL_HOSTHIDDEN_SVS' : 'RPL_HOSTHIDDEN',
-                $new_host,
-                $set_by
+            $user->numeric(length $set_by ?
+                (RPL_HOSTHIDDEN_SVS => $new_host, $set_by) :
+                (RPL_HOSTHIDDEN     => $new_host)
             );
         }
 
@@ -500,22 +499,27 @@ sub get_mask_changed {
         }
     }
 
-    # send CHGHOST to those who support it.
+    # send CHGHOST to those who support it, including the user.
     my %sent_chghost = %{ $user->send_to_channels(
         "CHGHOST $new_ident $new_host",
-        cap     => 'chghost',
-        no_self => 1
+        cap => 'chghost'
     ) };
 
     # don't tell the user that he has quit.
     $sent_chghost{$user}++;
 
-    # for clients not supporting CHGHOST, we have to emulate a reconnect.
+    # for clients not supporting CHGHOST, we have to emulate a reconnect,
+    # unless this was explicitly disabled.
     my $new_full = "$$user{nick}!$new_ident\@$new_host";
-    foreach my $channel ($user->channels) {
-
-        # this was explicitly disabled.
-        last if !conf('users', 'chghost_quit');
+    my %tags     = $user->message_tags;
+    my $quit_msg = message->new(
+        source  => $user->full,
+        command => 'QUIT',
+        params  => [ 'Changing host' ],
+        tags    => \%tags
+    );
+    my %sent_quit; # only send QUIT once, but send JOIN/MODE for each chan
+    foreach my $channel (conf('users', 'chghost_quit') ? $user->channels : ()) {
 
         # determine status mode letters, if any.
         my @levels = $channel->user_get_levels($user); # already sorted
@@ -524,7 +528,6 @@ sub get_mask_changed {
         $letters .= join(' ', '', ($user->name) x length $letters);
 
         # send commands to users we didn't already do above.
-        my %sent_quit; # only send QUIT once, but send JOIN/MODE for each chan
         foreach my $usr ($channel->users) {
 
             # not local user or already sent CHGHOST
@@ -537,9 +540,13 @@ sub get_mask_changed {
             # with here. we're pretty much assuming that if a client has those
             # capabilities, it should also have chghost...
             #
-            $usr->sendfrom($user->full, "QUIT :Changing host")
-                unless $sent_quit{$usr};
-            $usr->sendfrom($new_full, "JOIN $$channel{name}");
+            $usr->send($quit_msg) unless $sent_quit{$usr};
+            $usr->send(message->new(
+                source  => $new_full,
+                command => 'JOIN',
+                params  => [ $channel->name ],
+                tags    => \%tags
+            ));
 
             # MODE for statuses.
             $usr->sendfrom($me->full, "MODE $$channel{name} +$letters")
@@ -661,17 +668,17 @@ sub do_login {
 # handles an account login locally for both local and remote users.
 sub do_login_local {
     my ($user, $act_name, $no_num) = @_;
+
+    # tell users with account-notify, including the user.
+    # this comes first so that its account tag is the previous account.
+    $user->send_to_channels("ACCOUNT $act_name",
+        cap => 'account-notify'
+    );
     $user->{account} = { name => $act_name };
 
     # tell this user
     $user->numeric(RPL_LOGGEDIN => $user->full, $act_name, $act_name)
         if $user->is_local && !$no_num;
-
-    # tell users with account-notify
-    $user->send_to_channels("ACCOUNT $act_name",
-        cap     => 'account-notify',
-        no_self => 1
-    );
 
     notice(user_logged_in => $user->notice_info, $act_name);
     return 1;
@@ -688,19 +695,43 @@ sub do_logout {
 # handles an account logout locally for both local and remote users.
 sub do_logout_local {
     my ($user, $no_num) = @_;
-    my $old = delete $user->{account} or return;
+    my $old = $user->{account} or return;
+
+    # tell users with account-notify, including the user.
+    # this comes first so that its account tag is the previous account.
+    $user->send_to_channels('ACCOUNT *',
+        cap => 'account-notify'
+    );
+    delete $user->{account};
 
     # tell this user
     $user->numeric(RPL_LOGGEDOUT => $user->full)
         if $user->is_local && !$no_num;
 
-    # tell users with account-notify
-    $user->send_to_channels('ACCOUNT *',
-        cap     => 'account-notify',
-        no_self => 1
-    );
-
     notice(user_logged_out => $user->notice_info, $old->{name});
+    return 1;
+}
+
+# ->do_setname()
+# ->do_setname_local()
+#
+# changes the realname of a local or remote user. local users with the setname
+# capability who share a channel with the user are notified, as is the user.
+#
+# returns true if the realname changed.
+#
+sub do_setname {
+    my ($user, $new_real) = @_;
+    $user->do_setname_local($new_real) or return;
+    broadcast(setname => $user, $new_real);
+    return 1;
+}
+
+sub do_setname_local {
+    my ($user, $new_real) = @_;
+    return if !length $new_real || $new_real eq $user->{real};
+    $user->{real} = $new_real;
+    $user->send_to_channels("SETNAME :$new_real", cap => 'setname');
     return 1;
 }
 
@@ -733,13 +764,14 @@ sub do_nick_local {
 
 # ->do_privmsgnotice()
 #
-# Handles a PRIVMSG, NOTICE, or TAGMSG. Notifies local users and uplinks when necessary.
+# Handles a PRIVMSG, NOTICE, or TAGMSG. Notifies local users and uplinks when
+# necessary.
 #
 # $command  one of 'privmsg', 'notice', or 'tagmsg'.
 #
 # $source   user or server object which is the source of the method.
 #
-# $message  the message text as it was received (empty string for TAGMSG).
+# $message  the message text as it was received (ignored for TAGMSG).
 #
 # %opts     a hash of options:
 #
@@ -752,24 +784,20 @@ sub do_nick_local {
 #       dont_forward    if specified, the message will NOT be forwarded to other
 #                       servers if the user is not local.
 #
-#       tagmsg          if true, this is a TAGMSG (tag-only message).
+#       source_msg      the message object as it was received, if any. its
+#                       client-only tags are relayed, and if it came from a
+#                       server, its msgid and time are kept.
+#
+#       tags            message tags to use instead of those determined from
+#                       source_msg (see message::privmsgnotice_tags()).
 #
 sub do_privmsgnotice {
     my ($user, $command, $source, $message, %opts) = @_;
-    my $source_user = $source if $source->isa('user');
-    my $source_serv = $source if $source->isa('server');
+    my $source_user = $source->isa('user') ? $source : undef;
     $command   = uc $command;
     my $lc_cmd = lc $command;
-    my $remote_message = $message;
-    my $is_tagmsg = $opts{tagmsg};
-
-    # tagmsg requires message-tags capability
-    return if $is_tagmsg && !$user->has_cap('message-tags');
-
-    # tell them of away if set
-    if ($source_user && $command eq 'PRIVMSG' && length $user->{away}) {
-        $source_user->numeric(RPL_AWAY => $user->name, $user->{away});
-    }
+    my $is_tagmsg = $command eq 'TAGMSG';
+    my $remote_message = $message = $is_tagmsg ? '' : $message;
 
     # it's a user. fire the can_* events.
     if ($source_user && !$opts{force}) {
@@ -792,7 +820,7 @@ sub do_privmsgnotice {
         if ($can_fire->stopper) {
 
             # if the message was blocked, fire cant_* events.
-            my @base_args = ($user, $message, $can_fire, $lc_cmd);
+            my @args = ($user, $message, $can_fire, $lc_cmd);
             my $cant_fire = $source_user->fire_events_together(
                 [  cant_message         => @args ],
                 [  cant_message_user    => @args ],
@@ -812,6 +840,23 @@ sub do_privmsgnotice {
         }
     }
 
+    # tell them of away if set. the source's server does this.
+    if ($source_user && $source_user->is_local &&
+      $command eq 'PRIVMSG' && length $user->{away}) {
+        $source_user->numeric(RPL_AWAY => $user->name, $user->{away});
+    }
+
+    # the message as it is sent to clients. every copy shares the same tags.
+    my $tags = $opts{tags} ||=
+        message::privmsgnotice_tags($source, $opts{source_msg});
+    my $msg = message->new(
+        source      => $source,
+        command     => $command,
+        params      => [ $user->name, $is_tagmsg ? () : $message ],
+        sentinel    => !$is_tagmsg,
+        tags        => $tags
+    );
+
     # the user is local.
     if ($user->is_local) {
 
@@ -829,47 +874,11 @@ sub do_privmsgnotice {
         );
 
         # the can_receive_* events may stop the event, preventing the user
-        # from ever seeing the message.
-        return if $recv_fire->stopper;
-        
-        # construct the message
-        my @params = $is_tagmsg ? ($user->name) : ($user->name, $my_message);
-        my $msg = message->new(
-            source      => $source,
-            command     => $command,
-            params      => \@params,
-            sentinel    => !$is_tagmsg,
-        );
-        
-        # copy client tags from source message
-        if ($opts{source_msg}) {
-            my $src_tags = $opts{source_msg}->tags;
-            if ($src_tags) {
-                foreach my $tag (sort keys %$src_tags) {
-                    next unless $tag =~ /^\+/; # only client tags
-                    $msg->set_tag($tag => $src_tags->{$tag});
-                }
-            }
-        }
-        
-        # send to source if echo-message enabled
-        my @targets = $user;
-        push @targets, $source_user
-            if $source_user && $source_user != $user &&
-            $source_user->has_cap('echo-message');
-        
-        # send to each target
-        foreach my $t_user (@targets) {
-            my $my_msg = $msg;
-            
-            # if account-tag is enabled, consider that
-            if ($t_user->has_cap('account-tag') &&
-            $source_user && $source_user->{account}) {
-                $my_msg = $msg->copy;
-                $my_msg->set_tag(account => $source_user->{account}{name});
-            }
-            
-            $t_user->send($my_msg->data($t_user));
+        # from ever seeing the message. TAGMSG is only sent to clients
+        # with message-tags.
+        if (!$recv_fire->stopper &&
+          (!$is_tagmsg || $user->has_cap('message-tags'))) {
+            $user->_send_privmsgnotice($msg, $my_message, $source_user);
         }
     }
 
@@ -881,10 +890,34 @@ sub do_privmsgnotice {
         );
     }
 
+    # echo-message: the source sees the message as it was sent.
+    $source_user->send($msg) if $source_user && $source_user->is_local &&
+        $source_user->has_cap('echo-message') &&
+        (!$is_tagmsg || $source_user->has_cap('message-tags'));
+
     # fire privmsg or notice event.
     $user->fire($lc_cmd => $source, $message);
 
     return 1;
+}
+
+# send a PRIVMSG, NOTICE, or TAGMSG to this local user, whose view of the text
+# may differ from that of others.
+sub _send_privmsgnotice {
+    my ($user, $msg, $my_message, $source_user) = @_;
+    my $conn = $user->conn or return;
+
+    # the can_receive_* events changed the text.
+    if ($msg->{command} ne 'TAGMSG' && $my_message ne $msg->param(1)) {
+        $msg = $msg->copy;
+        $msg->{params}[1] = $my_message;
+    }
+
+    # labeled-response: when users message themselves, the copy they receive
+    # is not part of the response. only the echo is.
+    local $conn->{labeled} if $source_user && $source_user == $user;
+
+    $user->send($msg);
 }
 
 sub do_privmsgnotice_local {
@@ -906,19 +939,32 @@ sub do_mode_string_local { _do_mode_string(1, @_) }
 # send to all members of channels in common with a user.
 # the source user does not need to be local.
 #
-# the source user will receive the message as well if he's local,
-# regardless of whether he has joined any channels.
+# the source user will receive the message as well if it's local,
+# regardless of whether it has joined any channels, unless it is still
+# registering. what it needs to know about changes during registration is
+# sent after the welcome.
 #
 # returns the hashref of users affected.
 #
 sub send_to_channels {
     my ($user, $message, %opts) = @_;
+    $opts{no_self} = 1 if $user->is_local && !$user->{init_complete};
+
     return sendfrom_to_many_with_opts(
-        $user->full,
+        $user,
         $message,
         \%opts,
         $user, map { $_->users } $user->channels
     );
+}
+
+# tags describing this user for messages from it (account-tag, bot-mode)
+sub message_tags {
+    my $user = shift;
+    my %tags;
+    $tags{account} = $user->{account}{name} if $user->{account};
+    $tags{bot} = $message::TRUE if $user->is_mode('bot');
+    return %tags;
 }
 
 ##########################
@@ -929,48 +975,46 @@ sub send_to_channels {
 sub handle                  { _handle_with_opts(undef, @_[0,1]) }
 sub handle_with_opts        { _handle_with_opts(undef, @_)      }
 
+# data to send to this user. strings are sent as they are, with the source
+# prepended if there is one. message objects are serialized for the user,
+# preceded by the start of their batch if the user hasn't received it yet.
 sub _get_data {
-    my ($user, $source) = (shift, shift);
+    my ($user, $source, @items) = @_;
     my @data;
-    foreach my $item (@_) {
+    foreach my $item (@items) {
         next if !defined $item;
-        
-        # string
-        if (!ref $item) {
-            $item = message->new($item);
-        }
-        
+
         # message object
         if (blessed $item && $item->isa('message')) {
-            
-            # we might need to send a batch start token
-            push @data, $source ? \$item->{batch}->data($user) : $item->{batch}->data($user)
-                if $item->{batch} && !$item->{batch}{sent_batch}{ $user->id }++;
+            push @data, $user->_batch_start($item->{batch});
+            push @data, length $source ?
+                connection::_with_source($item, $source) : $item;
+        }
 
-            # msg data with source
-            if ($source) {
-                $item->{source} = $source;
-                $item->reset_data;
-                push @data, \$item->data($user);
-            }
-            
-            # normal msg data
-            else {
-                push @data, $item->data($user);
-            }
-            
-            next;
-        }
-        
         # arrayref
-        if (ref $item eq 'ARRAY') {
+        elsif (ref $item eq 'ARRAY') {
             push @data, $user->_get_data($source, @$item);
-            next;
         }
-        
-        L("not sure how to send '$item'");
+
+        # string
+        elsif (!ref $item) {
+            push @data, length $source ? ":$source $item" : $item;
+        }
+
+        else {
+            L("not sure how to send '$item'");
+        }
     }
     return @data;
+}
+
+# the start of a batch (and of any batch it is nested in) for this user,
+# if the user has the batch capability and hasn't received it yet.
+sub _batch_start {
+    my ($user, $batch) = @_;
+    return if !$batch || !$user->has_cap('batch');
+    return if $batch->{sent_batch}{ $user->id }++;
+    return ($user->_batch_start($batch->{batch}), $batch);
 }
 
 # send data to a local user.
@@ -984,21 +1028,7 @@ sub send {
 sub sendfrom {
     &_check_local or return;
     my ($user, $source) = (shift, shift);
-    return $user->send(@_) if !length $source;
-    $user->conn->send(map {
-        my $data = $_;
-        if (blessed $data && $data->isa('message')) {
-            $data->{source} = $source;
-            $data->reset_data;
-        }
-        else {
-            $data = ref $data ? $$data : $data;
-            if ($data !~ /^[:@]/) {
-                $data = ":$source $data";
-            }
-        }
-        $data;
-    } $user->_get_data($source, @_));
+    $user->conn->send($user->_get_data($source, @_));
 }
 
 # send data with this server as the source.
@@ -1014,7 +1044,8 @@ sub forward {
 }
 
 # CAP shortcuts.
-sub has_cap    { &_check_local or return; shift->conn->has_cap(@_)    }
+# a remote user has no capabilities as far as we know.
+sub has_cap    { my $conn = shift->conn or return; $conn->has_cap(@_) }
 sub add_cap    { &_check_local or return; shift->conn->add_cap(@_)    }
 sub remove_cap { &_check_local or return; shift->conn->remove_cap(@_) }
 
@@ -1023,6 +1054,10 @@ sub sendstd  { &_check_local or return; shift->conn->sendstd(@_)  }
 sub sendnote { &_check_local or return; shift->conn->sendnote(@_) }
 sub sendwarn { &_check_local or return; shift->conn->sendwarn(@_) }
 sub sendfail { &_check_local or return; shift->conn->sendfail(@_) }
+sub sendstd_cap { &_check_local or return; shift->conn->sendstd_cap(@_) }
+
+# labeled-response: see connection::label_async().
+sub label_async { my $conn = shift->conn or return; $conn->label_async }
 
 sub conn {
     my $conn = shift->{conn};
@@ -1051,6 +1086,9 @@ sub sendfrom_to_many {
 
 # user::sendfrom_to_many($from, $message, \%opts, @users)
 #
+#       $from may be a source string or a user or server object. messages from
+#       a user carry the tags describing that user (see ->message_tags()).
+#
 #       $message may be a message object or data
 #
 #       ignore          skip a specific user that may be in @users
@@ -1063,6 +1101,26 @@ sub sendfrom_to_many_with_opts {
     my ($from, $message, $opts, @users) = @_;
     my %opts = %{ $opts && ref $opts eq 'HASH' ? $opts : {} };
 
+    # the source might be an object.
+    my $from_user = blessed $from && $from->isa('user') ? $from : undef;
+    my %tags = $from_user ? $from_user->message_tags : ();
+    $from = $from->full if blessed $from;
+
+    # a message with tags or in a batch is sent as an object, the same one for
+    # each user. the tags each user receives depend on its capabilities.
+    my %objects;
+    my $prepare = sub {
+        my $msg = shift;
+        return $msg if !blessed $msg && !%tags && !$opts{batch};
+        return $objects{$msg} //= do {
+            my $obj = blessed $msg ? $msg->copy : message->new(data => $msg);
+            $obj->{source} = $from if length $from;
+            $obj->set_tag($_ => $tags{$_}) for keys %tags;
+            $obj->set_batch($opts{batch});
+            $obj;
+        };
+    };
+
     # consider each provided user
     my %sent_to;
     USER: foreach my $user (@users) {
@@ -1071,9 +1129,12 @@ sub sendfrom_to_many_with_opts {
         # not a local user or already sent to
         next USER if !$user->is_local;
         next USER if $sent_to{$user};
-        
+
         # told not to sent to self
-        next USER if $opts{no_self} && $from && $user->full eq $from;
+        if ($opts{no_self}) {
+            next USER if $from_user ? $user == $from_user :
+                length $from && $user->full eq $from;
+        }
 
         # told to ignore this person
         if ($opts{ignore}) {
@@ -1091,14 +1152,10 @@ sub sendfrom_to_many_with_opts {
         }
 
         # Safe point - we will send $this_message to the user
-
-        # we're in a batch. add it
-        if ($opts{batch} && $user->has_cap('batch')) {
-            $this_message = message->new($this_message) if !ref $this_message;
-            $this_message->set_batch($opts{batch});
-        }
-
-        $user->sendfrom($from, $this_message);
+        $this_message = $prepare->($this_message);
+        blessed $this_message ?
+            $user->send($this_message) :
+            $user->sendfrom($from, $this_message);
         $sent_to{$user}++;
     }
 
