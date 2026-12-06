@@ -780,7 +780,7 @@ Propagates the changing of one or more user fields.
 [Propagation](#propagation): _broadcast_
 
 ```
-[@nick=][;nick_time=][;real_host=][;host=][;ident=][;account=][;real=] :<UID> USERINFO
+[@nick=][;nick_time=][;real_host=][;host=][;ident=][;account=][;real=][;certfp=] :<UID> USERINFO
 ```
 
 * __nick__ - _optional_, new nick
@@ -790,6 +790,9 @@ Propagates the changing of one or more user fields.
 * __ident__ - _optional_, new ident/username
 * __account__ - _optional_, new account name or `*` for logout
 * __real__ - _optional_, new realname (gecos). see also [`SETNAME`](#setname)
+* __certfp__ - _optional_, fingerprint of the user's TLS client certificate
+  (SHA-256, lowercase hex). since [`UID`](#uid) has no room for it, it is sent
+  in a `USERINFO` right after `UID`, both at registration and in a burst
 * __UID__ - user whose fields should be changed
 
 ## Optional core commands

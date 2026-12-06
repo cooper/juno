@@ -89,7 +89,8 @@ ziplinks are used, `SVINFO` is the first compressed message.
 
 The burst consists of `SID` and `SERVER` messages for all known servers, `BAN`
 messages for all propagated bans, `UID` or `EUID` messages for all known users
-(possibly followed by `ENCAP REALHOST`, `ENCAP LOGIN` and/or `AWAY`) and `SJOIN`
+(possibly followed by `ENCAP REALHOST`, `ENCAP LOGIN`, `ENCAP CERTFP` and/or
+`AWAY`) and `SJOIN`
 messages for all known channels (possibly followed by `BMASK` and/or `TB`).
 
 ## Modes
@@ -255,6 +256,18 @@ services, `SERVICES` and `RSFNC` are strongly recommended.
 
 The capabilities may depend on the configuration for the server they are sent
 to.
+
+### CERTFP
+    charybdis TS6
+    encap only
+    encap target: *
+    source: user
+    parameters: certificate fingerprint
+
+Propagates the fingerprint of the TLS client certificate a user connected with.
+It is sent after the user is introduced, both when the user registers and in a
+burst. juno sends the SHA-256 fingerprint in lowercase hex and shows it in
+`WHOIS` (`RPL_WHOISCERTFP`, 276) to the user and to IRC operators.
 
 ### CHGHOST
     charybdis TS6

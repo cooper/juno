@@ -268,6 +268,11 @@ our %ts6_incoming_commands = (
         params => '-source(user) *         skip     *',
         code   => \&realhost
     },
+    ENCAP_CERTFP => {
+                  # :uid ENCAP   serv_mask CERTFP   :fingerprint
+        params => '-source(user) *         skip     :',
+        code   => \&certfp
+    },
     ENCAP_SNOTE => {
                   # :sid ENCAP     serv_mask SNOTE    letter :message
         params => '-source(server) *         skip     *      *',
@@ -1724,6 +1729,22 @@ sub realhost {
     $msg->{encap_forwarded}++;
     $user->{host} = $host;
     $msg->broadcast(realhost => $user, $host);
+}
+
+# CERTFP
+#
+# charybdis TS6
+# encap only
+# encap target: *
+# source:       user
+# parameters:   TLS client certificate fingerprint
+#
+sub certfp {
+    my ($server, $msg, $user, $serv_mask, $fp) = @_;
+    $msg->{encap_forwarded}++;
+    return if !length $fp;
+    $user->{certfp} = $fp;
+    $msg->broadcast(certfp => $user, $fp);
 }
 
 # SNOTE

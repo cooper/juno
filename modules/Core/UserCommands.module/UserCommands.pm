@@ -703,6 +703,16 @@ sub add_whois_callbacks {
              sub { shift->is_mode('ssl') },
              undef,
 
+        # TLS client certificate fingerprint. Only to himself and opers.
+        RPL_WHOISCERTFP =>
+            sub {
+                my ($quser, $ruser) = @_;
+                return if !length $quser->{certfp};
+                return 1 if $quser == $ruser;
+                return $ruser->is_mode('ircop');
+            },
+            sub { shift->{certfp} },
+
         # User is an IRC operator.
         RPL_WHOISOPERATOR =>
             sub { shift->is_mode('ircop') },
