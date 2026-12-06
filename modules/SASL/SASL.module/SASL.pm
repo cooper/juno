@@ -299,27 +299,25 @@ sub update_user_info {
 # update the account name. none = logout
 sub update_account {
     my ($conn, $user, $act_name) = @_;
-    my $cloak = $conn->{cloak} // $conn->{host};
+    if ($act_name) { $conn->{sasl_account} = $act_name }
+    else           { delete $conn->{sasl_account}     }
 
-    # log in
-    if ($act_name) {
-        $user->{account} = { name => $act_name } if $user;
-        $conn->{sasl_account} = $act_name;
-        $conn->numeric(RPL_LOGGEDIN =>
-            $conn->{nick}.'!'.$conn->{ident}.'@'.$cloak,
-            $act_name, $act_name
-        );
+    # a registered user reauthenticated. if the account changed, it's like any
+    # other login or logout, so users with account-notify are told.
+    my $old = $user && $user->{account} ? $user->{account}{name} : '';
+    if ($user && ($act_name // '') ne $old) {
+        return $act_name ?
+            $user->do_login_local($act_name) :
+            $user->do_logout_local;
     }
 
-    # log out
-    else {
-        delete $user->{account} if $user;
-        delete $conn->{sasl_account};
-        $conn->numeric(RPL_LOGGEDOUT =>
-            $conn->{nick}.'!'.$conn->{ident}.'@'.$cloak
-        );
-    }
-
+    # otherwise, just tell the user.
+    my $mask = $user ? $user->full :
+        $conn->{nick}.'!'.$conn->{ident}.'@'.($conn->{cloak} // $conn->{host});
+    $conn->numeric($act_name ?
+        (RPL_LOGGEDIN  => $mask, $act_name, $act_name) :
+        (RPL_LOGGEDOUT => $mask)
+    );
     return 1;
 }
 
