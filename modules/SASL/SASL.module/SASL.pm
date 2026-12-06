@@ -96,8 +96,10 @@ sub find_saslserv {
             my ($saslserv) = @_;
             $weak_mod or return;
 
-            # disable it and start monitoring again
+            # disable it and start monitoring again. forget the mechanisms,
+            # since whatever replaces SaslServ might offer different ones.
             $weak_mod->disable_capability('sasl');
+            set_mechanisms(undef);
             D('Lost SaslServ');
             undef $have_saslserv;
 

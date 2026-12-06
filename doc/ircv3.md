@@ -47,7 +47,7 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   has been received (for example, on a JELP-only network whose services don't
   send one), `sasl` is offered with no value, and clients just try a
   mechanism. A change to the list is sent to `cap-notify` clients with
-  `CAP NEW`.
+  `CAP NEW`. The list is forgotten when the SASL agent leaves the network.
 * Once the list is known, `AUTHENTICATE` with a mechanism that isn't on it gets
   `RPL_SASLMECHS` (908) and `ERR_SASLFAIL` (904) right away.
 * Every mechanism services offer is relayed. For `EXTERNAL`, TLS listeners ask
