@@ -956,13 +956,11 @@ Remove the user from the channel and acknowledge the change by broadcasting a
 
 Forces the changing of one or more user fields.
 
-Propagation: _one-to-one_
+[Propagation](#propagation): _broadcast_
 
 See [`USERINFO`](#userinfo) for fields.
 
-The receiver may accept or reject any of the changes. Acknowledge those which
-were accepted with a [`USERINFO`](#userinfo) message broadcast to all servers
-including the one which issued `FUSERINFO`.
+Each server applies the changes and passes the message on.
 
 ### INFO
 

@@ -1115,16 +1115,25 @@ sub _update_user {
     my @needed = qw(nick ident host nick_time account);
     if (scalar(grep { defined $fields{$_} } @needed) == @needed) {
         undef $fields{account} if $fields{account} eq '*';
-        return signon($to_server, $user, @fields{@needed});
+        push @lines, signon($to_server, $user, @fields{@needed});
     }
 
     # host changed
-    push @lines, chghost(
-        $to_server,
-        $source_serv || $user->{server},        # source server
-        $user,                                  # the user
-        safe_host($fields{host}, $to_server)    # TS6-safe new visible host
-    ) if length $fields{host};
+    elsif (length $fields{host}) {
+        push @lines, chghost(
+            $to_server,
+            $source_serv || $user->{server},        # source server
+            $user,                                  # the user
+            safe_host($fields{host}, $to_server)    # TS6-safe new visible host
+        );
+    }
+
+    # realname or real host changed
+    push @lines, setname($to_server, $user, $fields{real})
+        if length $fields{real};
+    push @lines, realhost($to_server, $user,
+        safe_host($fields{real_host}, $to_server)
+    ) if length $fields{real_host};
 
     return @lines;
 }

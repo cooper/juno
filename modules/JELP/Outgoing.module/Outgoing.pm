@@ -34,6 +34,7 @@ my %ocommands = (
     topic           => \&topic,
     cmode           => \&cmode,
     channel_burst   => \&sjoin,
+    topicburst      => \&topicburst,
     kill            => \&skill,
     connect         => \&_connect,
     kick            => \&kick,
@@ -65,6 +66,7 @@ my %ocommands = (
     force_join      => \&fjoin,
     force_part      => \&fpart,
     force_umode     => \&fumode,
+    force_update    => \&fuserinfo,
     force_oper      => \&foper,
     add_cmodes      => \&acm,
     add_umodes      => \&aum,
@@ -232,13 +234,13 @@ sub sid {
 
 # topic burst
 sub topicburst {
-    my ($to_server, $channel) = @_;
+    my ($to_server, $channel, %opts) = @_;
     return unless $channel->topic;
 
     sprintf ':%s TOPICBURST %s %d %s %d :%s',
     $me->id,                    # source SID
     $channel->name,             # channel name
-    $channel->{time},           # channel TS
+    $opts{channel_ts} // $channel->{time}, # channel TS, as received if relayed
     $channel->{topic}{setby},   # topic set by
     $channel->{topic}{time},    # topic TS
     $channel->{topic}{topic};   # topic text

@@ -242,9 +242,10 @@ sub handle_privmsgnotice {
     #   a user@server message, to send to users on a specific server. The exact
     #   meaning of the part before the '@' is not prescribed, except that "opers"
     #   allows IRC operators to send to all IRC operators on the server in an
-    #   unspecified format.
+    #   unspecified format. channel names can contain '@' too.
     #   propagation:    one-to-one
-    if ($opts{supports_atserv} && $target =~ m/^(.+)\@(.+)$/) {
+    if ($opts{supports_atserv} && substr($target, 0, 1) ne '#' &&
+      $target =~ m/^(.+)\@(.+)$/) {
         my ($nick, $serv_str) = ($1, $2);
         return _privmsgnotice_atserver(
             @_[0..3],
