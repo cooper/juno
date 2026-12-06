@@ -7,10 +7,12 @@
 #   JUNO_TEST_A     client port of the first server (a.test)
 #   JUNO_TEST_B     client port of the second server (b.test)
 #   JUNO_TEST_A_TS6 TS6 port of the first server
+#   JUNO_TEST_A_SSL TLS client port of the first server (optional)
+#   JUNO_TEST_SSL_DIR  directory with client.pem and client.key (optional)
 #   JUNO_TEST_LOG   log file of the first server
 #
 # usage: ircv3.py [--wait-link] [test name ...]
-import os, re, sys, time, socket, itertools, traceback
+import os, re, ssl, sys, time, socket, hashlib, itertools, traceback
 
 # lines are decoded with surrogateescape, so invalid UTF-8 can be detected
 sys.stdout.reconfigure(errors='backslashreplace')
@@ -18,6 +20,8 @@ sys.stdout.reconfigure(errors='backslashreplace')
 A = int(os.environ.get('JUNO_TEST_A', 16667))
 B = int(os.environ.get('JUNO_TEST_B', 26667))
 A_TS6 = int(os.environ.get('JUNO_TEST_A_TS6', 16668))
+A_SSL = int(os.environ.get('JUNO_TEST_A_SSL') or 0)
+SSL_DIR = os.environ.get('JUNO_TEST_SSL_DIR', '')
 LOG = os.environ.get('JUNO_TEST_LOG', '')
 
 ALL = ['message-tags', 'echo-message', 'account-tag', 'batch', 'server-time',
@@ -140,6 +144,10 @@ def params_of(line):
 def find(lines, pred):
     return [l for l in lines if pred(l)]
 
+# raised by a test that can't run here; it isn't counted
+class Skip(Exception):
+    pass
+
 def test(fn):
     name = fn.__name__
     if only and name not in only:
@@ -148,6 +156,8 @@ def test(fn):
         fn()
         results.append((name, True, ''))
         print(f'PASS {name}')
+    except Skip as e:
+        print(f'SKIP {name}: {e}')
     except AssertionError as e:
         results.append((name, False, str(e)))
         print(f'FAIL {name}: {e}')
@@ -988,6 +998,95 @@ def setname_relayed_to_ts6():
         l = f.wait(lambda l: 'SETNAME' in l)
         assert l and 'ENCAP * SETNAME :Relayed Name' in l, \
             f'SETNAME not relayed to TS6: {f.log[-5:]}'
+    finally:
+        f.close()
+
+# --- SASL mechanisms ---
+
+# link fake6.test with a SASL agent that offers these mechanisms
+def sasl_services(mechs='PLAIN,EXTERNAL'):
+    f = Fake6()
+    assert f.ready, f'TS6 link failed: {f.log}'
+    now = int(time.time())
+    f.send(f':9ZZ EUID SaslServ 1 {now} +S SaslServ services.fake6 0 9ZZAAAAAB '
+           'services.fake6 * :SASL agent',
+           f':9ZZ ENCAP * MECHLIST :{mechs}')
+    time.sleep(1)
+    return f
+
+# start SASL on an unregistered raw connection, returning what it got
+def sasl_start(s, mech):
+    s.sendall(b'CAP LS 302\r\nNICK sx%d\r\nUSER u 0 * :r\r\nCAP REQ :sasl\r\n'
+              % next(_n))
+    raw_read(s, 0.8)
+    s.sendall(f'AUTHENTICATE {mech}\r\n'.encode())
+    return raw_read(s, 1)
+
+def sasl_s(l):
+    return ' SASL ' in l and ' S ' in l
+
+@test
+def sasl_mechlist_is_cap_value():
+    w = client('mw', A, caps=['setname'])         # CAP LS 302 => cap-notify
+    f = sasl_services('plain,EXTERNAL,plain')
+    try:
+        lw = w.read(1)
+        assert find(lw, lambda l: ' NEW ' in l and 'sasl=PLAIN,EXTERNAL' in l), \
+            f'no CAP NEW with the mechanisms: {lw}'
+        assert ls_caps().get('sasl') == 'PLAIN,EXTERNAL', \
+            f'sasl value on a.test: {ls_caps()}'
+
+        # relayed to b.test over JELP
+        s = raw(B)
+        s.sendall(b'CAP LS 302\r\n')
+        ls = raw_read(s, 1)
+        assert find(ls, lambda l: ' LS ' in l and 'sasl=PLAIN,EXTERNAL' in l), \
+            f'sasl value on b.test: {ls}'
+
+        # a change is sent with CAP NEW
+        f.send(':9ZZ ENCAP * MECHLIST :PLAIN')
+        lw = w.read(1)
+        assert find(lw, lambda l: ' NEW ' in l and l.endswith('sasl=PLAIN')), \
+            f'no CAP NEW for the change: {lw}'
+    finally:
+        f.close()
+
+@test
+def sasl_unknown_mechanism_rejected():
+    f = sasl_services()
+    try:
+        s = raw()
+        ls = sasl_start(s, 'FOO')
+        assert find(ls, lambda l: ' 908 ' in l and 'PLAIN,EXTERNAL' in l), \
+            f'no RPL_SASLMECHS: {ls}'
+        assert find(ls, lambda l: ' 904 ' in l), f'no ERR_SASLFAIL: {ls}'
+        assert not find(f.read(0.5), sasl_s), 'FOO was sent to services'
+        s.sendall(b'AUTHENTICATE PLAIN\r\n')
+        l = f.wait(sasl_s)
+        assert l and l.split()[-1] == 'PLAIN', \
+            f'PLAIN not sent to services: {f.log[-5:]}'
+    finally:
+        f.close()
+
+@test
+def sasl_external_sends_certfp():
+    if not A_SSL or not SSL_DIR:
+        raise Skip('no TLS port (needs IO::Async::SSL and openssl)')
+    cert, key = (os.path.join(SSL_DIR, n) for n in ('client.pem', 'client.key'))
+    with open(cert) as fh:
+        fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(fh.read())).hexdigest()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.load_cert_chain(cert, key)
+    f = sasl_services()
+    try:
+        s = ctx.wrap_socket(socket.create_connection(('127.0.0.1', A_SSL)))
+        s.settimeout(0.2)
+        sasl_start(s, 'EXTERNAL')
+        l = f.wait(sasl_s)
+        assert l and l.split()[-2:] == ['EXTERNAL', fp], \
+            f'no certfp with EXTERNAL: {l} (expected {fp})'
     finally:
         f.close()
 
