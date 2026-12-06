@@ -281,10 +281,14 @@ sub startup_error {
 }
 
 # loop indefinitely
+# an exception in the event loop is reported and the loop continues.
+# loop_once() can return false without an error, so check the eval itself.
 sub loop {
     while (1) {
-        eval { $loop->loop_once(undef) } or
-            notice(event_loop_error => $@ || 'unknown error occurred in the event loop');
+        next if eval { $loop->loop_once(undef); 1 };
+        my $err = $@ || 'unknown error';
+        chomp $err;
+        notice(exception => "Event loop: $err") or L("Event loop: $err");
     }
 }
 
@@ -1120,20 +1124,21 @@ sub signalhup {
 # handle a PIPE
 sub signalpipe { }
 
-# handle a warning
+# handle a warning. these go to local opers only, as some can be caused by
+# clients and would be too noisy to send to the whole network.
 sub WARNING {
     my $warn = shift;
     return if $disable_warnings;
     chomp $warn;
-    ircd->can('gnotice') && $::notice_warnings ?
-    gnotice(perl_warning => $warn)             :
-    L($warn);
+    ircd->can('notice') && $::notice_warnings &&
+        notice(perl_warning => $warn) or L($warn);
 }
 
-# handle uncaught exceptions
+# handle uncaught exceptions. $^S is undefined while compiling (such as when a
+# module is loaded, which handles its own errors) and true inside an eval.
 sub DIE {
     my $err = shift;
-    return if $^S; # don't catch during eval
+    return if $^S || !defined $^S;
     chomp $err;
     ircd->can('gnotice') && $::notice_dies ?
     gnotice(exception => "DIE: $err") :
