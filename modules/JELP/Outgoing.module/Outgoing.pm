@@ -56,6 +56,7 @@ my %ocommands = (
     update_user     => \&userinfo,
     chghost         => \&chghost,
     realhost        => \&realhost,
+    certfp          => \&certfp,
     setname         => \&setname,
     lusers          => \&lusers,
     users           => \&users,
@@ -203,7 +204,7 @@ sub quit {
 # new user
 sub uid {
     my ($to_server, $user) = @_;
-    sprintf ':%s UID %s %d %s %s %s %s %s %s :%s',
+    my $uid = sprintf ':%s UID %s %d %s %s %s %s %s %s :%s',
     $user->server->id,      # user's server SID
     $user->id,              # UID
     $user->{nick_time},     # nick TS
@@ -214,6 +215,10 @@ sub uid {
     $user->{cloak},         # visible hostname
     $user->{ip},            # IP address
     $user->{real};          # real name
+
+    # the certificate fingerprint follows as USERINFO, since UID has no room
+    return ($uid, length $user->{certfp} ?
+        certfp($to_server, $user, $user->{certfp}) : ());
 }
 
 # new server
@@ -669,6 +674,12 @@ sub chghost {
 sub realhost {
     my ($to_server, $user, $host) = @_;
     return _userinfo_or_f(undef, $to_server, $user, real_host => $host);
+}
+
+# TLS client certificate fingerprint, also sent with USERINFO
+sub certfp {
+    my ($to_server, $user, $fp) = @_;
+    return _userinfo_or_f(undef, $to_server, $user, certfp => $fp);
 }
 
 # in JELP, SETNAME can use USERINFO like CHGHOST does

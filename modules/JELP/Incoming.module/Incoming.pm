@@ -1045,6 +1045,11 @@ sub _userinfo {
         $user->do_setname_local($new_real);
     }
 
+    # TLS client certificate fingerprint
+    if (length(my $certfp = $msg->tag('certfp'))) {
+        $user->{certfp} = $certfp;
+    }
+
     #=== Forward ===#
     my %fields = %{ $msg->tags || {} };
     $msg->broadcast(update_user  =>  $user, %fields) if !$source_serv;

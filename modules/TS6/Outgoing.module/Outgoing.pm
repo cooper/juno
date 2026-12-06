@@ -56,6 +56,7 @@ our %ts6_outgoing_commands = (
      wallops        => \&wallops,
      chghost        => \&chghost,
      realhost       => \&realhost,
+     certfp         => \&certfp,
      setname        => \&setname,
      save_user      => \&save,
      update_user    => \&update_user,
@@ -125,7 +126,7 @@ sub send_burst {
         # ignore users the server already knows!
         next if $user->{server} == $server || $user->{source} == $server->{sid};
 
-        # (E)UID, ENCAP REALHOST, ENCAP LOGIN
+        # (E)UID, ENCAP REALHOST, ENCAP LOGIN, ENCAP CERTFP
         $server->forward(new_user => $user);
 
         # AWAY
@@ -257,12 +258,16 @@ sub euid {
             push @uid_lines, login($server, $user, $user->{account}{name});
         }
 
+        # ENCAP CERTFP
+        push @uid_lines, certfp($server, $user, $user->{certfp})
+            if length $user->{certfp};
+
         return @uid_lines;
     }
 
     # server supports EUID
 
-    sprintf ":%s EUID %s %d %d %s %s %s %s %s %s %s :%s",
+    my $euid = sprintf ":%s EUID %s %d %d %s %s %s %s %s %s %s :%s",
     ts6_id($user->{server}),                        # source SID
     safe_nick($user),                               # nickname
     $me->hops_to($user->{server}) + 1,              # number of hops
@@ -277,6 +282,10 @@ sub euid {
     $user->{account} ?                              # account name
         $user->{account}{name} : '*',               #   (* if not logged in)
     $user->{real};                                  # real name
+
+    # ENCAP CERTFP
+    return ($euid, length $user->{certfp} ?
+        certfp($server, $user, $user->{certfp}) : ());
 }
 
 # SJOIN
@@ -934,6 +943,20 @@ sub realhost {
     ":$uid ENCAP * REALHOST $host"
 }
 
+# CERTFP
+#
+# charybdis TS6
+# encap only
+# encap target: *
+# source:       user
+# parameters:   TLS client certificate fingerprint
+#
+sub certfp {
+    my ($to_server, $user, $fp) = @_;
+    my $uid = ts6_id($user);
+    ":$uid ENCAP * CERTFP :$fp"
+}
+
 # SETNAME
 #
 # IRCv3 setname
@@ -1134,6 +1157,10 @@ sub _update_user {
     push @lines, realhost($to_server, $user,
         safe_host($fields{real_host}, $to_server)
     ) if length $fields{real_host};
+
+    # certificate fingerprint learned after the user was introduced
+    push @lines, certfp($to_server, $user, $fields{certfp})
+        if length $fields{certfp};
 
     return @lines;
 }
