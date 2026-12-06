@@ -1004,13 +1004,15 @@ def setname_relayed_to_ts6():
 # --- SASL mechanisms ---
 
 # link fake6.test with a SASL agent that offers these mechanisms
+# (or doesn't say, if mechs is None)
 def sasl_services(mechs='PLAIN,EXTERNAL'):
     f = Fake6()
     assert f.ready, f'TS6 link failed: {f.log}'
     now = int(time.time())
     f.send(f':9ZZ EUID SaslServ 1 {now} +S SaslServ services.fake6 0 9ZZAAAAAB '
-           'services.fake6 * :SASL agent',
-           f':9ZZ ENCAP * MECHLIST :{mechs}')
+           'services.fake6 * :SASL agent')
+    if mechs is not None:
+        f.send(f':9ZZ ENCAP * MECHLIST :{mechs}')
     time.sleep(1)
     return f
 
@@ -1065,6 +1067,23 @@ def sasl_unknown_mechanism_rejected():
         l = f.wait(sasl_s)
         assert l and l.split()[-1] == 'PLAIN', \
             f'PLAIN not sent to services: {f.log[-5:]}'
+    finally:
+        f.close()
+
+@test
+def sasl_mechlist_forgotten_with_saslserv():
+    sasl_services('PLAIN').close()
+    time.sleep(0.5)
+    f = sasl_services(None)                         # says nothing this time
+    try:
+        assert ls_caps().get('sasl') == '', \
+            f'stale sasl value: {ls_caps()}'
+        s = raw()
+        ls = sasl_start(s, 'FOO')
+        assert not find(ls, lambda l: ' 908 ' in l), f'FOO rejected: {ls}'
+        l = f.wait(sasl_s)
+        assert l and l.split()[-1] == 'FOO', \
+            f'FOO not sent to services: {f.log[-5:]}'
     finally:
         f.close()
 
