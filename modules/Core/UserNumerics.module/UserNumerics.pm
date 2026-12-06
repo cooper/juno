@@ -54,6 +54,7 @@ our %user_numerics = (
     RPL_LOAD2HI          => [263, '%s :Command dropped'                                                   ],
     RPL_LOCALUSERS       => [265, '%d %d :Current local users %d, max %d'                                 ],
     RPL_GLOBALUSERS      => [266, '%d %d :Current global users %d, max %d'                                ],
+    RPL_WHOISCERTFP      => [276, '%s :has client certificate fingerprint %s'                             ],
     RPL_AWAY             => [301, '%s :%s'                                                                ],
     RPL_USERHOST         => [302, ':%s'                                                                   ],
     RPL_ISON             => [303, ':%s'                                                                   ],
