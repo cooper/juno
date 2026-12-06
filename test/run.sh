@@ -30,15 +30,30 @@ finish() {
 trap finish EXIT
 trap 'exit 1' INT TERM
 
-# free ports: a client and a server port for each server, and a TS6 port
-read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 <<EOF
+# free ports: a client and a server port for each server, a TS6 port and a
+# TLS client port
+read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(5)]
+socks = [socket.socket() for _ in range(6)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
 EOF
+
+# the TLS port needs IO::Async::SSL and certificates: one for the server, and
+# a client certificate for SASL EXTERNAL. without them, those tests are skipped.
+A_LISTEN="ts6port = [ $A_TS6 ]"
+if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
+    mkdir -p "$WORK/ssl"
+    for c in server client; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$c" \
+            -keyout "$WORK/ssl/$c.key" -out "$WORK/ssl/$c.pem" 2>/dev/null
+    done
+    A_LISTEN="$A_LISTEN
+    sslport = [ $A_SSL ]"
+    export JUNO_TEST_A_SSL="$A_SSL" JUNO_TEST_SSL_DIR="$WORK/ssl"
+fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
 #       EXTRA_LISTEN_OPTION
@@ -50,6 +65,11 @@ setup() {
     done
     ln -s "$ROOT/etc/default.conf" "$dir/etc/default.conf"
     ln -s "$ROOT/etc/ircd.motd.example" "$dir/etc/ircd.motd.example"
+    if [ -d "$WORK/ssl" ]; then
+        mkdir -p "$dir/etc/ssl"
+        cp "$WORK/ssl/server.pem" "$dir/etc/ssl/cert.pem"
+        cp "$WORK/ssl/server.key" "$dir/etc/ssl/key.pem"
+    fi
 
     # every test client connects from the same address
     sed -e 's/^\( *max_perip *= *\)[0-9]*/\1500/' \
@@ -124,7 +144,7 @@ CONF
     PIDS="$PIDS $!"
 }
 
-setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "ts6port = [ $A_TS6 ]"
+setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN"
 sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
     auto_timer       = 3' ''
