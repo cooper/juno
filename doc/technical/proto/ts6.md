@@ -815,11 +815,12 @@ user), it is killed first.
     1.
     encap target: *
     source: server
-    parameters: source uid, '\*', 'S', sasl mechanism name
+    parameters: source uid, '\*', 'S', sasl mechanism name, [certfp]
 
 Requests that a SASL agent (a service) initiate the authentication process.
 The source uid is that of an unregistered client. This is why it is not sent
-as the prefix.
+as the prefix. If the client presented a TLS client certificate, its SHA-256
+fingerprint (lowercase hex) follows the mechanism, for `EXTERNAL`.
 
     2.
     encap target: single server
@@ -1408,3 +1409,8 @@ for more information about the TS6 ban implementation.
 juno supports SASL authentication over TS6 using the `ENCAP` SASL mechanism.
 This is useful for authenticating to services packages linked via TS6. See issue
 [#9](https://github.com/cooper/juno/issues/9) for details.
+
+Services announce the mechanisms they offer with `ENCAP * MECHLIST :<list>`
+(comma-separated). juno stores the list, uses it as the value of the `sasl`
+capability, relays it to its other links (as `SASLMECHLIST` over JELP), and
+sends what it knows in its burst.

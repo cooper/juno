@@ -1220,4 +1220,20 @@ Used for [MODESYNC](https://github.com/cooper/juno/issues/63).
 ### SASLSET
 ### SASLSTART
 
-Used for SASL authentication.
+Used for SASL authentication. `SASLSTART` has an optional last parameter, the
+SHA-256 fingerprint (lowercase hex) of the client's TLS certificate, for the
+`EXTERNAL` mechanism.
+
+### SASLMECHLIST
+
+The mechanisms offered by the SASL agent, network-wide. This is the value of
+the `sasl` capability. It is sent in the burst once known.
+
+```
+:<SID> SASLMECHLIST :<mechanisms>
+```
+
+* __SID__ - the services server (or, in a burst, the sending server).
+* __mechanisms__ - comma-separated mechanism names, e.g. `PLAIN,EXTERNAL`.
+
+[Propagation](#propagation): _broadcast_

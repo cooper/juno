@@ -758,10 +758,16 @@ sub listen_addr_port {
         }
 
         # pass SSL options to ->SSL_listen().
+        #
+        # ask for a client certificate, but accept any certificate (or none).
+        # its fingerprint is used for SASL EXTERNAL.
+        #
         %sslopts = (
-            SSL_cert_file => $ssl_cert,
-            SSL_key_file  => $ssl_key,
-            SSL_server    => 1
+            SSL_cert_file       => $ssl_cert,
+            SSL_key_file        => $ssl_key,
+            SSL_server          => 1,
+            SSL_verify_mode     => IO::Socket::SSL::SSL_VERIFY_PEER(),
+            SSL_verify_callback => sub { 1 }
             #on_ssl_error  => sub { L("SSL error: @_") }
             # probably not needed when using a future
         );
