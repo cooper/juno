@@ -208,6 +208,13 @@ S: :k.notroll.net 001 mitch :Welcome to the NoTrollPLzNet IRC Network mitch
 [SASL reauthentication](http://ircv3.net/specs/extensions/sasl-3.2.html#sasl-reauthentication)
 is also supported.
 
+The mechanisms themselves are implemented by services, and juno relays any of
+them (`PLAIN`, `EXTERNAL`, `SCRAM-SHA-*`, `ECDSA-NIST256P-CHALLENGE`, ...).
+When services send their mechanism list, it becomes the value of the `sasl`
+capability, and juno rejects other mechanisms with `RPL_SASLMECHS`. For
+`EXTERNAL`, clients connected with TLS can present a certificate; juno sends its
+SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
+
 ## JELP
 
 The set of __JELP__ modules comprise the Juno Extensible Linking protocol

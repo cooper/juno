@@ -29,8 +29,8 @@ our %jelp_incoming_commands = (
         code   => \&saslhost
     },
     SASLSTART => {
-                  # :sid SASLSTART   serv_mask source_uid target_uid auth_method
-        params => '-source(server)   *         *          *          *',
+                  # :sid SASLSTART   serv_mask source_uid target_uid auth_method certfp
+        params => '-source(server)   *         *          *          *           *(opt)',
         code   => \&saslstart
     },
     SASLDATA => {
@@ -52,6 +52,11 @@ our %jelp_incoming_commands = (
                   # # :sid SASLMECHS   serv_mask source_uid target_uid  mechs
         params => '-source(server)     *         *          *           *',
         code   => \&saslmechs
+    },
+    SASLMECHLIST => {
+                  # :sid SASLMECHLIST :mechs
+        params => '-source(server)    *',
+        code   => \&saslmechlist
     }
 );
 
@@ -61,8 +66,27 @@ our %jelp_outgoing_commands = (
     sasl_client_data    => \&out_sasldata,
     sasl_done           => \&out_sasldone,
     sasl_conn_info      => \&out_saslset,
-    sasl_mechanisms     => \&out_saslmechs
+    sasl_mechanisms     => \&out_saslmechs,
+    sasl_mechlist       => \&out_saslmechlist
 );
+
+sub init {
+
+    # send the mechanism list in the burst
+    $pool->on('server.send_jelp_burst' => \&burst_mechlist,
+        name    => 'jelp.mechlistburst',
+        after   => 'jelp.mainburst',
+        with_eo => 1
+    );
+
+    return 1;
+}
+
+sub burst_mechlist {
+    my ($server, $fire, $time) = @_;
+    my $mechs = M::SASL::mechanisms() or return 1;
+    $server->forward(sasl_mechlist => $me, $mechs);
+}
 
 #########################
 ### INCOMING COMMANDS ###
@@ -93,14 +117,15 @@ sub saslstart {
         $serv_mask,     # server mask
         $source_uid,    # source UID
         $target_uid,    # target UID
-        $auth_method    # authentication method
+        $auth_method,   # authentication method
+        $certfp         # TLS client cert fingerprint, if any
     ) = @_;
 
     # we don't do anything with this.
     return 1 if irc_lc($serv_mask) eq irc_lc($me->name);
 
     #=== Forward ===#
-    $msg->forward_to_mask($serv_mask, sasl_initiate => @_[2..6]);
+    $msg->forward_to_mask($serv_mask, sasl_initiate => @_[2..7]);
 
     return 1;
 }
@@ -234,6 +259,19 @@ sub saslmechs {
     return 1;
 }
 
+sub saslmechlist {
+    my ($server, $msg,
+        $source_serv,   # services server
+        $mechs          # comma-separated mechanisms
+    ) = @_;
+    M::SASL::set_mechanisms($mechs);
+
+    #=== Forward ===#
+    $msg->broadcast(sasl_mechlist => $source_serv, $mechs);
+
+    return 1;
+}
+
 #########################
 ### OUTGOING COMMANDS ###
 #########################
@@ -265,15 +303,17 @@ sub out_saslstart {
         $target_mask,       # server mask target
         $source_uid,        # juno UID source (might be unregistered)
         $target_uid,        # juno UID target
-        $auth_method        # authentication method; e.g. PLAIN
+        $auth_method,       # authentication method; e.g. PLAIN
+        $certfp             # TLS client cert fingerprint or undef
     ) = @_;
 
-    return sprintf ':%s SASLSTART %s %s %s %s',
+    return sprintf ':%s SASLSTART %s %s %s %s%s',
     $source_serv->id,
     $target_mask,
     $source_uid,
     $target_uid,
-    $auth_method;
+    $auth_method,
+    length $certfp ? " $certfp" : '';
 }
 
 sub out_sasldata {
@@ -349,6 +389,18 @@ sub out_saslmechs {
     $target_mask,
     $source_uid,
     $target_uid,
+    $mechs;
+}
+
+sub out_saslmechlist {
+    my (
+        $to_server,         # server we're sending to
+        $source_serv,       # source server
+        $mechs              # comma-separated mechanisms
+    ) = @_;
+
+    return sprintf ':%s SASLMECHLIST :%s',
+    $source_serv->id,
     $mechs;
 }
 

@@ -38,8 +38,12 @@ our %user_numerics = (
 
 sub init {
 
-    # sasl capability
-    $mod->register_capability('sasl', sticky => 1, manual_enable => 1);
+    # sasl capability. its value is the list of mechanisms, once known.
+    $mod->register_capability('sasl',
+        sticky        => 1,
+        manual_enable => 1,
+        value         => $pool->{sasl_mechanisms}
+    );
 
     # AUTHENTICATE command
     $mod->register_registration_command(
@@ -107,6 +111,34 @@ sub find_saslserv {
     return $saslserv;
 }
 
+# the mechanisms offered by services, as a comma-separated list, or undef if
+# no list has been received.
+sub mechanisms { $pool->{sasl_mechanisms} }
+
+# set the mechanisms offered by services. returns the normalized list.
+# this becomes the value of the sasl capability, so clients with cap-notify
+# are sent CAP NEW if it has changed.
+sub set_mechanisms {
+    my $list = shift // '';
+    my %seen;
+    my @mechs = grep { length && !$seen{$_}++ }
+        map { uc } split /[,\s]+/, $list;
+    $list = @mechs ? join(',', @mechs) : undef;
+    return $list if ($list // '') eq ($pool->{sasl_mechanisms} // '');
+
+    $pool->{sasl_mechanisms} = $list;
+    $mod->set_capability_value(sasl => $list);
+    D('SASL mechanisms: '.($list // 'unknown'));
+    return $list;
+}
+
+# true if services offer this mechanism, or if we don't know what they offer
+sub mechanism_ok {
+    my $mech = uc shift;
+    my $list = mechanisms() or return 1;
+    return scalar grep { $_ eq $mech } split /,/, $list;
+}
+
 # Registration command: AUTHENTICATE
 sub rcmd_authenticate {
     my ($conn, $event, $arg) = @_;
@@ -157,6 +189,14 @@ sub rcmd_authenticate {
     # send out SASL S and SASL H.
     if (!$agent) {
 
+        # services don't offer this mechanism. tell the client which ones
+        # they do, without bothering services.
+        if (!mechanism_ok($arg)) {
+            $conn->numeric(RPL_SASLMECHS => mechanisms());
+            $conn->numeric('ERR_SASLFAIL');
+            return;
+        }
+
         # shared between SASL S and SASL H.
         my @common = (
             $me,                        # source server
@@ -175,7 +215,8 @@ sub rcmd_authenticate {
         # send SASL S.
         $saslserv->forward(sasl_initiate =>
             @common,                    # common parameters
-            $arg                        # authentication method; e.g. PLAIN
+            $arg,                       # authentication method; e.g. PLAIN
+            $conn->{certfp}             # TLS client cert fingerprint or undef
         );
 
         # store the SASL agent.
