@@ -74,6 +74,7 @@ sub new {
         localport     => $stream->write_handle->sockport,
         peerport      => $stream->write_handle->peerport,
         ssl           => $stream->isa('IO::Async::SSLStream'),
+        certfp        => _certfp($stream),
         source        => $me->{sid},
         time          => time,
         last_response => time,
@@ -88,6 +89,18 @@ sub new {
     $conn->reg_wait('id2');
 
     return $conn;
+}
+
+# SHA-256 fingerprint of the TLS client certificate, in lowercase hex.
+# undef if the connection is not secure or no certificate was offered.
+# (always returns one value, since it is used in a hash constructor.)
+sub _certfp {
+    my $stream = shift;
+    my $handle = $stream->write_handle;
+    my $fp = $stream->isa('IO::Async::SSLStream') && eval {
+        $handle->peer_certificate && $handle->get_fingerprint_bin('sha256')
+    };
+    return $fp ? unpack('H*', $fp) : undef;
 }
 
 # handle incoming data
