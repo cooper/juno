@@ -487,10 +487,9 @@ sub get_mask_changed {
 
         # new host might have a set by
         if ($new_host ne $user->{host}) {
-            $user->numeric(
-                length $set_by ? 'RPL_HOSTHIDDEN_SVS' : 'RPL_HOSTHIDDEN',
-                $new_host,
-                $set_by
+            $user->numeric(length $set_by ?
+                (RPL_HOSTHIDDEN_SVS => $new_host, $set_by) :
+                (RPL_HOSTHIDDEN     => $new_host)
             );
         }
 
