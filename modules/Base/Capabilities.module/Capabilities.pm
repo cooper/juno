@@ -78,10 +78,8 @@ sub set_capability_value {
     return 1 if !$cap->{enabled};
     return 1 if $pool::monitoring_cap_changes;
 
-    # advertise deletion of the cap
-    # introduce the cap with the new value
-    do_cap_del($name);
-    do_cap_new([ $name, $new_value ]);
+    # NEW updates the value for clients which can see values
+    _cap_notify(NEW => 1, [ $name, $new_value ]);
 }
 
 sub enable_capability {
@@ -112,10 +110,7 @@ sub disable_capability {
 
     return 1 if $pool::monitoring_cap_changes;
 
-    # remove it from all users which have it enabled
-    $_->remove_cap($name) for $pool->connections;
-
-    # notify clients with cap-notify
+    # notify clients with cap-notify, and remove it from all clients
     do_cap_del($name);
 }
 
@@ -123,8 +118,11 @@ sub _capability_change_start {
     my $pool = shift;
     $pool::monitoring_cap_changes++;
 
-    # make a copy of the enabled capabilities.
-    my %enabled = %{ $pool->{capabilities} || {} };
+    # remember the state of each capability.
+    my %enabled = map {
+        my $cap = $pool->has_cap($_);
+        $_ => { enabled => $cap->{enabled}, value => $cap->{value} }
+    } $pool->capabilities;
 
     return \%enabled;
 }
@@ -132,7 +130,7 @@ sub _capability_change_start {
 # do not use this directly; use it
 sub _capability_change_end {
     my ($pool, $previously_enabled) = @_;
-    my (@new, @del);
+    my (@new, @del, @changed);
     undef $pool::monitoring_cap_changes;
 
     # now go through each of the enabled capabilities.
@@ -147,80 +145,60 @@ sub _capability_change_end {
             next;
         }
 
+        # this was enabled before but is not anymore.
+        if (!$new_cap->{enabled}) {
+            push @del, $name;
+            next;
+        }
+
         # the value has changed.
         if (($new_cap->{value} // '') ne ($old_cap->{value} // '')) {
-            push @del, $name
-                if $old_cap->{enabled};
-            push @new, [ $name, $new_cap->{value} ]
-                if $new_cap->{enabled};
+            push @changed, [ $name, $new_cap->{value} ];
             next;
         }
 
         # otherwise, nothing has changed.
     }
 
-    # anything still left in $previously_enabled has been disabled.
+    # anything still left in $previously_enabled has been deleted.
     push @del, grep { $previously_enabled->{$_}{enabled} }
         keys %$previously_enabled;
 
     # send to clients with cap-notify.
-    # do dels first in case some will be re-added (for a value change).
     do_cap_del(@del) if @del;
     do_cap_new(@new) if @new;
+    _cap_notify(NEW => 1, @changed) if @changed;
 }
 
+# advertise new capabilities, given as names or [ name, value ].
+sub do_cap_new {
+    my @new = @_ or return;
+    _cap_notify(NEW => 0, @new);
+}
+
+# advertise that capabilities are no longer available. this happens before
+# they are removed from clients, so cap-notify itself can be deleted.
 sub do_cap_del {
     my @del = @_ or return;
-    $_->remove_cap(@del) for $pool->real_local_users;
-    user::sendfrom_to_all_with_opts(
-        $me->name,
-        "CAP * DEL :@del",
-        { cap => 'cap-notify' }
-    );
+    _cap_notify(DEL => 0, @del);
+    $_->remove_cap(@del) for $pool->connections;
 }
 
-sub do_cap_new {
-    my @new = @_;
-
-    # for new, separate into users with IRCv3.2 and not
-    my (@no_302, @with_302);
-    foreach my $user ($pool->real_local_users) {
-        my $conn = $user->conn or next;
-        if (($conn->{cap_version} || 0) >= 302) {
-            push @with_302, $user;
-            next;
-        }
-        push @no_302, $user;
-    }
-
-    # send to clients with version <302 without values
-    if (@no_302) {
-        my @new_without_values = map {
-            ref $_ ? $_->[0] : $_
-        } @new;
-        user::sendfrom_to_many_with_opts(
-            $me->name,
-            "CAP * NEW :@new_without_values",
-            { cap => 'cap-notify' },
-            @no_302
-        );
-    }
-
-    # now add values for clients with >=302
-    if (@with_302) {
-        my @new_with_values = map {
+# send CAP NEW or DEL to every client with cap-notify, including those still
+# negotiating. values are only for clients with CAP version 302, and with
+# $only_302, only they get it at all.
+sub _cap_notify {
+    my ($subcmd, $only_302, @caps) = @_;
+    foreach my $conn ($pool->connections) {
+        next if $conn->server || !$conn->has_cap('cap-notify');
+        my $v302 = ($conn->{cap_version} || 0) >= 302;
+        next if $only_302 && !$v302;
+        my @list = map {
             my ($name, $value) = ref $_ ? @$_ : $_;
-            length $value ? "$name=$value" : $name;
-        } @new;
-
-        user::sendfrom_to_many_with_opts(
-            $me->name,
-            "CAP * NEW :@new_with_values",
-            { cap => 'cap-notify' },
-            @with_302
-        );
+            $v302 && length $value ? "$name=$value" : $name;
+        } @caps;
+        $conn->early_reply(CAP => "$subcmd :@list");
     }
-
     return 1;
 }
 
