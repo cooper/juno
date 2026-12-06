@@ -33,6 +33,11 @@ our %ts6_incoming_commands = (
                   # :sid ENCAP     serv_mask SVSLOGIN target_uid nick ident cloak act_name
         params => '-source(server) *         skip     *          *    *     *     *',
         code   => \&encap_svslogin
+    },
+    ENCAP_MECHLIST => {
+                  # :sid ENCAP     serv_mask MECHLIST :mechanisms
+        params => '-source(server) *         skip     *',
+        code   => \&encap_mechlist
     }
 );
 
@@ -42,8 +47,27 @@ our %ts6_outgoing_commands = (
     sasl_client_data    => \&out_sasl_c,    # sent to agent with data
     sasl_done           => \&out_sasl_d,    # sent to agent when aborted
     sasl_mechanisms     => \&out_sasl_m,    # request mechanisms
-    sasl_conn_info      => \&out_svslogin   # forwarding services-set user fields
+    sasl_conn_info      => \&out_svslogin,  # forwarding services-set user fields
+    sasl_mechlist       => \&out_mechlist   # mechanisms offered network-wide
 );
+
+sub init {
+
+    # send the mechanism list in the burst
+    $pool->on('server.send_ts6_burst' => \&burst_mechlist,
+        name    => 'ts6.mechlistburst',
+        after   => 'ts6.mainburst',
+        with_eo => 1
+    );
+
+    return 1;
+}
+
+sub burst_mechlist {
+    my ($server, $fire, $time) = @_;
+    my $mechs = M::SASL::mechanisms() or return 1;
+    $server->forward(sasl_mechlist => $me, $mechs);
+}
 
 #########################
 ### INCOMING COMMANDS ###
@@ -66,7 +90,8 @@ sub encap_sasl {
                         #   'F'     failed to authenticate
                         #   'S'     successfully authenticated
 
-        $ip             # IP address - only used for mode 'H'
+        $ip             # IP address with mode 'H', or
+                        # TLS client cert fingerprint with mode 'S'
     ) = @_;
 
     $msg->{encap_forwarded}++;
@@ -89,7 +114,8 @@ sub encap_sasl {
         if ($mode eq 'S') {
             $msg->forward_to_mask($serv_mask, sasl_initiate =>
                 @common,
-                $data       # authentication method
+                $data,      # authentication method
+                $ip         # TLS client cert fingerprint, if any
             );
         }
 
@@ -266,6 +292,16 @@ sub encap_svslogin {
     return 1;
 }
 
+# mechanisms offered by services. this is network-wide, so it is always
+# ENCAP * in practice; the mask is not checked.
+sub encap_mechlist {
+    my ($server, $msg, $source_serv, $serv_mask, $mechs) = @_;
+    $msg->{encap_forwarded}++;
+    M::SASL::set_mechanisms($mechs);
+    $msg->broadcast(sasl_mechlist => $source_serv, $mechs);
+    return 1;
+}
+
 #########################
 ### OUTGOING COMMANDS ###
 #########################
@@ -297,15 +333,17 @@ sub out_sasl_s {
         $target_mask,       # server mask target
         $source_uid,        # juno UID source (might be unregistered)
         $target_uid,        # juno UID target
-        $auth_method        # authentication method; e.g. PLAIN
+        $auth_method,       # authentication method; e.g. PLAIN
+        $certfp             # TLS client cert fingerprint or undef
     ) = @_;
 
-    return sprintf ':%s ENCAP %s SASL %s %s S %s',
+    return sprintf ':%s ENCAP %s SASL %s %s S %s%s',
     ts6_id($source_serv),
     $target_mask,
     ts6_uid($source_uid),   # convert UID to TS6
     ts6_uid($target_uid),   # convert UID to TS6
-    $auth_method;
+    $auth_method,
+    length $certfp ? " $certfp" : '';
 }
 
 sub out_sasl_c {
@@ -360,6 +398,17 @@ sub out_sasl_m {
     ts6_uid($source_uid),   # convert UID to TS6
     ts6_uid($target_uid),
     $mechs;   # convrert UID to TS6
+}
+
+sub out_mechlist {
+    my (
+        $to_server,         # server we're sending to
+        $source_serv,       # source server
+        $mechs              # comma-separated mechanisms
+    ) = @_;
+    return sprintf ':%s ENCAP * MECHLIST :%s',
+    ts6_id($source_serv),
+    $mechs;
 }
 
 sub out_svslogin {

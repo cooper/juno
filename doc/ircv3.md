@@ -41,5 +41,16 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
   limit of the connection class.
 * The `sasl` capability is offered once the SASL agent named in
-  `[ services ] saslserv` is on the network. Its value does not list the
-  available mechanisms.
+  `[ services ] saslserv` is on the network. Its value is the list of
+  mechanisms services offer (e.g. `sasl=PLAIN,EXTERNAL,SCRAM-SHA-256`), which
+  they send with TS6 `ENCAP * MECHLIST` or JELP `SASLMECHLIST`. Until a list
+  has been received (for example, on a JELP-only network whose services don't
+  send one), `sasl` is offered with no value, and clients just try a
+  mechanism. A change to the list is sent to `cap-notify` clients with
+  `CAP NEW`.
+* Once the list is known, `AUTHENTICATE` with a mechanism that isn't on it gets
+  `RPL_SASLMECHS` (908) and `ERR_SASLFAIL` (904) right away.
+* Every mechanism services offer is relayed. For `EXTERNAL`, TLS listeners ask
+  for a client certificate (any certificate is accepted, and none is required),
+  and its SHA-256 fingerprint, in lowercase hex, is sent to services when
+  authentication starts.
