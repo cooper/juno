@@ -923,7 +923,7 @@ sub _do_modes {
     #
     foreach ($changes->to_strings($me, 0, $organize, 1)) {
         next unless length;
-        $channel->sendfrom_all($source->full, "MODE $$channel{name} $_");
+        $channel->sendfrom_all($source, "MODE $$channel{name} $_");
     }
 
     # stop here if it's not a local user or this server.
@@ -1011,7 +1011,15 @@ sub _do_mode_string {
 #                       message will be sent to users with the prefix; e.g.
 #                       @#channel or +#channel.
 #
-#       tagmsg          if true, this is a TAGMSG (tag-only message).
+#       source_msg      the message object as it was received, if any. its
+#                       client-only tags are relayed, and if it came from a
+#                       server, its msgid and time are kept.
+#
+#       tags            message tags to use instead of those determined from
+#                       source_msg (see message::privmsgnotice_tags()).
+#
+#       echo            if true, a local source user sees the message as it
+#                       was sent, even without echo-message.
 #
 sub do_privmsgnotice {
     my ($channel, $command, $source, $message, %opts) = @_;
@@ -1019,8 +1027,8 @@ sub do_privmsgnotice {
     undef $source_serv if $source_user;
     $command   = uc $command;
     my $lc_cmd = lc $command;
-    my $remote_message = $message;
-    my $is_tagmsg = $opts{tagmsg};
+    my $is_tagmsg = $command eq 'TAGMSG';
+    my $remote_message = $message = $is_tagmsg ? '' : $message;
 
     # find the destinations
     my @users;
@@ -1061,6 +1069,8 @@ sub do_privmsgnotice {
         if ($can_fire->stopper) {
 
             # if the message was blocked, fire cant_* events.
+            # the original message is available to them as $can_fire->{source_msg}.
+            $can_fire->{source_msg} = $opts{source_msg};
             my @args = ($channel, $message, $can_fire, $lc_cmd);
             my $cant_fire = $source_user->fire_events_together(
                 [  cant_message            => @args ],
@@ -1089,16 +1099,23 @@ sub do_privmsgnotice {
         $target_name = $prefix.$target_name;
     }
 
+    # the message as it is sent to clients. every copy shares the same tags.
+    my $tags = $opts{tags} ||=
+        message::privmsgnotice_tags($source, $opts{source_msg});
+    my $msg = message->new(
+        source      => $source,
+        command     => $command,
+        params      => [ $target_name, $is_tagmsg ? () : $message ],
+        sentinel    => !$is_tagmsg,
+        tags        => $tags
+    );
+
     # tell channel members.
     my %sent;
     USER: foreach my $user (@users) {
 
-        # this is the source!
-        # skip it unless it has the echo-message capability enabled.
-        # (this will never be true for a nonlocal source user)
-        if ($source_user && $source_user == $user) {
-            next USER unless $source_user->has_cap('echo-message');
-        }
+        # this is the source! it may get an echo below.
+        next USER if $source_user && $source_user == $user;
 
         # not telling remotes.
         next USER if !$user->is_local && $opts{dont_forward};
@@ -1107,11 +1124,11 @@ sub do_privmsgnotice {
         # if a server has all-deaf users, it will never receive the message.
         next USER if $user->is_mode('deaf');
 
-        # tagmsg requires message-tags capability
-        next USER if $is_tagmsg && !$user->has_cap('message-tags');
-
         # the user is local.
         if ($user->is_local) {
+
+            # TAGMSG is only sent to clients with message-tags.
+            next USER if $is_tagmsg && !$user->has_cap('message-tags');
 
             # the can_receive_* events may modify the message as it appears to
             # the target user, so we pass a scalar reference to a copy of it.
@@ -1129,33 +1146,8 @@ sub do_privmsgnotice {
             # the can_receive_* events may stop the event, preventing the user
             # from ever seeing the message.
             next USER if $recv_fire->stopper;
-            
-            # construct the message
-            my @params = $is_tagmsg ? ($target_name) : ($target_name, $my_message);
-            my $msg = message->new(
-                source      => $source,
-                command     => $command,
-                params      => \@params,
-                sentinel    => !$is_tagmsg,
-            );
-            
-            # copy client tags from source message
-            if ($opts{source_msg}) {
-                my $src_tags = $opts{source_msg}->tags;
-                if ($src_tags) {
-                    foreach my $tag (sort keys %$src_tags) {
-                        next unless $tag =~ /^\+/; # only client tags
-                        $msg->set_tag($tag => $src_tags->{$tag});
-                    }
-                }
-            }
-            
-            # add the account name if the target has account-tag
-            $msg->set_tag(account => $source_user->{account}{name})
-                if $user->has_cap('account-tag') &&
-                $source_user && $source_user->{account};
 
-            $user->send($msg->data($user));
+            $user->_send_privmsgnotice($msg, $my_message);
             next USER;
         }
 
@@ -1175,6 +1167,11 @@ sub do_privmsgnotice {
         );
         $sent{$location}++;
     }
+
+    # echo-message: the source sees the message as it was sent.
+    $source_user->send($msg) if $source_user && $source_user->is_local &&
+        ($opts{echo} || $source_user->has_cap('echo-message')) &&
+        (!$is_tagmsg || $source_user->has_cap('message-tags'));
 
     # fire privmsg or notice event.
     $channel->fire($lc_cmd => $source, $message);
@@ -1217,16 +1214,17 @@ sub do_join_local {
     # remove pending invites.
     $channel->user_clear_invite($user);
 
-    # for netjoin batch, prefer the one specific to the user's server,
-    # but fall back to the one of the server's location. the latter will always
-    # be used during initial burst; the first may be used for later netjoins
-    my $batch = $user->server->{netjoin_batch} ||
-        $user->location->{netjoin_batch};
+    # for netjoin batch, use the one of the nearest server between this one
+    # and the user's which is bursting.
+    my $batch;
+    for (my $serv = $user->server; $serv && $serv != $me; $serv = $serv->parent) {
+        last if $batch = $serv->{netjoin_batch};
+    }
 
     # for each user in the channel, send a JOIN message.
     my $act_name = $user->{account} ? $user->{account}{name} : '*';
     $channel->sendfrom_all_cap(
-        $user->full,
+        $user,
         "JOIN $$channel{name} $act_name :$$user{real}",     # IRCv3.1
         "JOIN $$channel{name}",                             # RFC1459
         'extended-join',
@@ -1235,7 +1233,7 @@ sub do_join_local {
 
     # tell the users who care whether this person is away.
     $channel->sendfrom_all_cap(
-        $user->full,
+        $user,
         "AWAY :$$user{away}",   # IRCv3.1
         undef,                  # no alternative
         'away-notify',
@@ -1278,7 +1276,7 @@ sub do_part_local {
 
     # remove the user and tell the local channel users
     my $ureason = length $reason ? " :$reason" : '';
-    $channel->sendfrom_all($user->full, "PART $$channel{name}$ureason");
+    $channel->sendfrom_all($user, "PART $$channel{name}$ureason");
     $channel->remove($user);
 
     # tell opers unless it's quiet
@@ -1337,7 +1335,7 @@ sub do_topic_local {
     # tell users.
     else {
         $channel->sendfrom_all(
-            $source->full,
+            $source,
             "TOPIC $$channel{name} :$topic"
         );
     }
@@ -1383,7 +1381,7 @@ sub do_kick_local {
 
     # tell the local users of the channel.
     $channel->sendfrom_all(
-        $source->full,
+        $source,
         "KICK $$channel{name} $$user{nick} :$reason"
     );
 

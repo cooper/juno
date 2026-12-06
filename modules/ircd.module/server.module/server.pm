@@ -58,7 +58,11 @@ sub new {
 sub quit {
     my ($server, $reason, $why, $quiet, $batch) = @_;
     $why //= "$$server{parent}{name} $$server{name}";
-    
+
+    # end a netjoin batch left open by an unfinished burst
+    my $netjoin = delete $server->{netjoin_batch};
+    $netjoin->end_batch if $netjoin;
+
     # if no netsplit batch exists, start one
     my $my_batch;
     if (!$batch) {

@@ -110,6 +110,7 @@ our %user_numerics = (
     ERR_CANNOTSENDTOCHAN => [404, '%s :%s'                                                                ],
     ERR_TOOMANYCHANNELS  => [405, '%s :You have joined too many channels'                                 ],
     ERR_NOTEXTTOSEND     => [412, ':No text to send'                                                      ],
+    ERR_INPUTTOOLONG     => [417, ':Input line was too long'                                              ],
     ERR_UNKNOWNCOMMAND   => [421, '%s :Unknown command'                                                   ],
     ERR_NOMOTD           => [422, ':MOTD file is missing'                                                 ],
     ERR_ERRONEUSNICKNAME => [432, '%s :Erroneous nickname'                                                ],
@@ -190,6 +191,7 @@ sub isp_core {
         NETWORK     => conf('server', 'network') // conf('network', 'name'),
         EXCEPTS     => $me->cmode_letter('except'),
         DEAF        => $me->umode_letter('deaf'),
+        BOT         => $me->umode_letter('bot'),
         CASEMAPPING => $::casemapping || lc conf('server', 'casemapping'),
         TOPICLEN    => conf('limit', 'topic'),
         KICKLEN     => conf('limit', 'kickmsg'),
@@ -197,6 +199,7 @@ sub isp_core {
         RFC2812     => $yes,
         FNC         => $yes,
         AWAYLEN     => conf('limit', 'away'),
+        NAMELEN     => conf('limit', 'realname'),
         WHOX        => $yes,
         MAXTARGETS  => 1                    # FIXME: (#53) needs work
       # ELIST       => 'flags'              # TODO: (#27) not implemented yet

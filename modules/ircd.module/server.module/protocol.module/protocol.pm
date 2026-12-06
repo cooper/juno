@@ -188,11 +188,14 @@ sub handle_privmsgnotice {
     my ($server, $msg, $source, $command, $target, $message, %opts) = @_;
     my $prefix;
 
+    # the msgid, time, and client-only tags are relayed as they are.
+    $opts{tags} = message::privmsgnotice_tags($source, $msg);
+
     # Complex PRIVMSG
     #   a message to all users on server names matching a mask
     #   ('$$' followed by mask)
     #   propagation: broadcast
-    if (length($prefix = $opts{serv_mask_prefix})) {
+    if (length($prefix = $opts{smask_prefix})) {
         my $pfx = \substr(my $t_name = $target, 0, length $prefix);
         if ($$pfx eq $prefix) {
             $$pfx = '';
@@ -258,8 +261,9 @@ sub handle_privmsgnotice {
         #  ->do_privmsgnotice() deals with routing
         return $target_object->do_privmsgnotice(
             $command, $source, $message,
-            force  => 1,
-            tagmsg => $opts{tagmsg}
+            force       => 1,
+            source_msg  => $msg,
+            tags        => $opts{tags}
         );
     }
 
@@ -302,8 +306,12 @@ sub _privmsgnotice_smask {
 
         # if the server is me, send to all my users
         if ($serv == $me) {
-            $_->sendfrom($source->full, "$command $$_{nick} :$message")
-                foreach $pool->real_local_users;
+            $_->do_privmsgnotice_local(
+                $command, $source, $message,
+                force       => 1,
+                source_msg  => $msg,
+                tags        => $opts{tags}
+            ) foreach $pool->real_local_users;
             $done{$me} = 1;
             next;
         }
@@ -312,7 +320,8 @@ sub _privmsgnotice_smask {
         $msg->forward_to($serv, privmsgnotice =>
             $command, $source,
             undef,    $message,
-            serv_mask => $mask
+            serv_mask => $mask,
+            tags      => $opts{tags}
         );
 
         $done{$location} = 1;
@@ -337,7 +346,8 @@ sub _privmsgnotice_opmod {
         $command, $source, $message,
         force        => 1,
         op_moderated => 1,
-        tagmsg       => $opts{tagmsg}
+        source_msg   => $msg,
+        tags         => $opts{tags}
     );
 
     return 1;
@@ -363,7 +373,8 @@ sub _privmsgnotice_atserver {
             $command, $source,
             undef,    $message,
             atserv_nick => $nick,
-            atserv_serv => $serv
+            atserv_serv => $serv,
+            tags        => $opts{tags}
         );
 
         return 1;
@@ -377,6 +388,7 @@ sub _privmsgnotice_atserver {
 
         # we should check even if remote users are oper for this
         return if $source->isa('user') && !$source->is_mode('ircop');
+        return if $command eq 'TAGMSG';
 
         notice(oper_message => $source->notice_info, $message);
         return 1;
@@ -398,9 +410,10 @@ sub _privmsgnotice_status {
     #=== Forward ===#
     $channel->do_privmsgnotice(
         $command, $source, $message,
-        force  => 1,
-        tagmsg => $opts{tagmsg},
-        min_level => $level
+        force       => 1,
+        min_level   => $level,
+        source_msg  => $msg,
+        tags        => $opts{tags}
     );
 
     return 1;

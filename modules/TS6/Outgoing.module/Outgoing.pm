@@ -582,6 +582,9 @@ sub etb {
 sub privmsgnotice {
     my ($to_server, $cmd, $source, $target, $message, %opts) = @_;
 
+    # TS6 has no message tags, so TAGMSG would be meaningless.
+    return if $cmd eq 'TAGMSG';
+
     # complex stuff
     return &privmsgnotice_opmod         if $opts{op_moderated};
     return &privmsgnotice_smask         if defined $opts{serv_mask};
@@ -591,10 +594,6 @@ sub privmsgnotice {
     $target or return;
     my $id  = ts6_id($source);
     my $tid = ts6_id($target);
-    
-    # tagmsg has no message
-    return ":$id $cmd $tid" if $cmd eq 'TAGMSG';
-
     ":$id $cmd $tid :$message"
 }
 
@@ -938,6 +937,8 @@ sub realhost {
 # SETNAME
 #
 # IRCv3 setname
+# encap only
+# encap target: *
 # source:       user
 # propagation:  broadcast
 # parameters:   new realname
@@ -945,7 +946,7 @@ sub realhost {
 sub setname {
     my ($to_server, $user, $new_real) = @_;
     my $uid = ts6_id($user);
-    ":$uid SETNAME :$new_real"
+    ":$uid ENCAP * SETNAME :$new_real"
 }
 
 # SAVE

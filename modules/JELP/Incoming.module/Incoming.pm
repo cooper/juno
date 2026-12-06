@@ -433,15 +433,13 @@ sub umode {
 
 }
 
-# PRIVMSG or NOTICE
+# PRIVMSG, NOTICE, or TAGMSG
 sub privmsgnotice {
     my ($server, $msg, $source, $command, $target, $message) = @_;
-    my $is_tagmsg = $command eq 'TAGMSG';
-    $message //= '';
     my @status_modes = grep { $_->{type} == MODE_STATUS }
         values %{ $server->{cmodes} };
     return server::protocol::handle_privmsgnotice(
-        @_[0..5],
+        @_[0..4], $message // '',
         channel_lookup  => sub { $pool->lookup_channel(shift) },
         user_lookup     => sub { $pool->lookup_user(shift)    },
         atserv_lookup   => sub { $pool->lookup_server(shift)  },
@@ -450,15 +448,14 @@ sub privmsgnotice {
         opmod_prefix    => '=',
         smask_prefix    => '$$',
         chan_prefixes   => [ map "\@$$_{letter}", @status_modes ],
-        chan_pfx_lookup => sub {
-            my $prefix = shift;
-            my $letter = chop $prefix;
-            foreach my $hideous (keys %ircd::channel_mode_prefixes) {
-                my $ref = ircd::channel_mode_prefixes{$hideous};
-                return $hideous if $ref->[0] eq $letter;
+        chan_lvl_lookup => sub {
+            my $letter = substr shift, -1;
+            foreach my $level (keys %ircd::channel_mode_prefixes) {
+                return $level
+                    if $ircd::channel_mode_prefixes{$level}[0] eq $letter;
             }
-        },
-        tagmsg          => $is_tagmsg
+            return;
+        }
     );
 }
 
@@ -537,19 +534,7 @@ sub away {
 sub setname {
     # :uid SETNAME :realname
     my ($server, $msg, $user, $new_real) = @_;
-
-    # same as current realname.
-    return if $user->{real} eq $new_real;
-
-    # update the realname.
-    $user->{real} = $new_real;
-
-    # send SETNAME to local users with the capability.
-    $user->send_to_channels(
-        "SETNAME :$new_real",
-        cap     => 'setname',
-        myself  => 1
-    );
+    $user->do_setname_local($new_real) or return;
 
     # === Forward ===
     $msg->broadcast(setname => $user, $new_real);
@@ -1050,19 +1035,14 @@ sub _userinfo {
 
     # account change. * is used for logout.
     if (length(my $new_act_name = $msg->tag('account'))) {
-        undef $new_act_name if $new_act_name eq '*';
-        D("JELP login $$user{nick} as $new_act_name");
-        $user->do_login_local($new_act_name);
+        $new_act_name eq '*'                    ?
+            $user->do_logout_local              :
+            $user->do_login_local($new_act_name);
     }
 
     # realname change
     if (length(my $new_real = $msg->tag('real'))) {
-        $user->{real} = $new_real;
-        $user->send_to_channels(
-            "SETNAME :$new_real",
-            cap     => 'setname',
-            myself  => 1
-        );
+        $user->do_setname_local($new_real);
     }
 
     #=== Forward ===#

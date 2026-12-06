@@ -106,6 +106,16 @@ sub handle {
         real_message    => 1
     );
     my $cmd = $msg->command;
+    return if !length $cmd;
+
+    # labeled-response: hold everything sent to this connection while the
+    # command is handled, so the response can be labeled as a whole. an empty
+    # label is the same as none.
+    my $label = $msg->tag('label');
+    $conn->{labeled} = { label => $label, lines => [] }
+        if defined $label && !ref $label &&
+        length $label && length $label <= 64 &&
+        $conn->has_cap('labeled-response') && $conn->has_cap('batch');
 
     # connection events.
     my @events = (
@@ -130,6 +140,7 @@ sub handle {
 
     # fire with safe option.
     my $fire = $conn->prepare(@events)->fire('safe');
+    $conn->send_labeled;
 
     # an exception occurred.
     if (my $e = $fire->exception) {
@@ -293,11 +304,29 @@ sub send {
     return unless $conn->stream;
     return unless $conn->stream->write_handle;
     return if $conn->{goodbye};
-    @msg = grep defined, @msg;
-    
+
+    # message objects are serialized for the client, with only the tags
+    # it has the capabilities for. servers get them as they are.
+    my $client = $conn->server ? undef : $conn;
+    my $stamp  = $client && $conn->has_cap('server-time');
+
     my $name = $conn->type ? $conn->type->name : '(unregistered)';
-    foreach my $msg (@msg) {
-        my $data = blessed $msg && $msg->isa('message') ? $msg->data($conn->user) : ref $msg ? $$msg : $msg;
+    foreach my $msg (grep defined, @msg) {
+        my $data = blessed $msg ? $msg->data($client) : ref $msg ? $$msg : $msg;
+
+        # server-time: stamp lines which don't already have a time.
+        $data = _add_tag($data, 'time='.message::format_time())
+            if $stamp && $data !~ m/^\@(?:\S*;)?time=/;
+
+        # labeled-response: hold the line until the response is complete.
+        # lines of a batch which started before the command aren't part of
+        # the response, so they're sent now.
+        my $labeled = $conn->{labeled};
+        if ($labeled && _in_response($labeled, $data)) {
+            push @{ $labeled->{lines} }, $data;
+            next;
+        }
+
         D("S[$name] $data") if $::enable_data_debug;
         $conn->stream->write("$data\r\n");
     }
@@ -307,19 +336,73 @@ sub send {
 sub sendfrom {
     my ($conn, $source) = (shift, shift);
     $conn->send(map {
-        my $data = $_;
-        if (blessed $data && $data->isa('message')) {
-            $data->{source} = $source;
-            $data->reset_data;
-        }
-        else {
-            $data = ref $data ? $$data : $data;
-            if ($data !~ /^[:@]/) {
-                $data = ":$source $data";
-            }
-        }
-        $data;
+        blessed $_ ? _with_source($_, $source) : ":$source $_"
     } @_);
+}
+
+# a message object with a different source
+sub _with_source {
+    my ($msg, $source) = @_;
+    $msg = $msg->copy;
+    $msg->{source} = $source;
+    return $msg;
+}
+
+# labeled-response: send the response to a labeled command. it is a single
+# labeled line, several lines in a labeled-response batch, or ACK if the
+# command produced no response.
+sub send_labeled {
+    my $conn = shift;
+    my $labeled = delete $conn->{labeled} or return;
+    my @lines = @{ $labeled->{lines} };
+    my $label = 'label='.message::_escape_value($labeled->{label});
+    my $me = ":$$me{name}";
+
+    # no response. if the command was passed on to another server, the
+    # response (if any) will come later and can't be labeled.
+    if (!@lines) {
+        $conn->send("\@$label $me ACK") unless $labeled->{async};
+        return;
+    }
+
+    # one line.
+    return $conn->send(_add_tag($lines[0], $label))
+        if @lines == 1;
+
+    # several lines. lines which are part of another batch already belong to
+    # it; the start and end of that batch belong to this one.
+    my $id = message::new_batch_id();
+    $conn->send(
+        "\@$label $me BATCH +$id labeled-response",
+        (map { m/^\@(?:\S*;)?batch=/ ? $_ : _add_tag($_, "batch=$id") } @lines),
+        "$me BATCH -$id"
+    );
+}
+
+# labeled-response: true if a line sent while a labeled command is handled is
+# part of the response. a line of a batch which started before the command
+# isn't, and neither is the end of such a batch.
+sub _in_response {
+    my ($labeled, $data) = @_;
+    my $batches = $labeled->{batches} ||= {};
+    return if $data =~ m/^\@(?:\S*;)?batch=([^;\s]+)/ && !$batches->{$1};
+    my ($sign, $id) = $data =~ m/^(?:\@\S+ +)?:\S+ +BATCH +([+-])(\S+)/
+        or return 1;
+    return $sign eq '+' ? ($batches->{$id} = 1) : $batches->{$id};
+}
+
+# labeled-response: the response to the command being handled, if any, will
+# come from another server, so don't acknowledge it.
+sub label_async {
+    my $labeled = shift->{labeled} or return;
+    $labeled->{async}++;
+}
+
+# add a tag to a line of data
+sub _add_tag {
+    my ($data, $tag) = @_;
+    return "\@$tag;".substr($data, 1) if substr($data, 0, 1) eq '@';
+    return "\@$tag $data";
 }
 
 # send data from this server
@@ -335,19 +418,43 @@ sub sendnote { shift->sendstd('NOTE', @_) }
 sub sendwarn { shift->sendstd('WARN', @_) }
 sub sendfail { shift->sendstd('FAIL', @_) }
 
+# send a standard reply.
+# $conn->sendstd($type, $command, $code, @context, $description)
+# https://ircv3.net/specs/extensions/standard-replies
 sub sendstd {
     my ($conn, $type, $command, $code, @context) = @_;
     my $desc = pop @context;
-    return unless $conn && $code && $desc;
-    $command //= '*';
+    return if $conn->server || !length $code || !length $desc;
 
     # if client has no such cap, send a server notice instead
     if (!$conn->has_cap('standard-replies')) {
-        $conn->server_notice($command => "$code: $desc");
+        $conn->server_notice($command // '*' => "$code: $desc");
         return;
     }
 
-    $conn->sendme(join ' ', $type, $command, $code, @context, ":$desc");
+    $conn->_send_std($type, $command, $code, @context, $desc);
+}
+
+# send a standard reply defined by the specification of a capability.
+# it is sent only to clients with that capability, which implies support for
+# standard replies.
+sub sendstd_cap {
+    my ($conn, $cap, $type, $command, $code, @context) = @_;
+    return if $conn->server || !$conn->has_cap($cap);
+    $conn->_send_std($type, $command, $code, @context);
+}
+
+# context parameters can't be empty, have spaces, or start with a colon;
+# those are replaced with '*' to keep the others in place.
+sub _send_std {
+    my ($conn, $type, $command, $code, @context) = @_;
+    my $desc = pop @context;
+    @context = map { length && !m/\s/ && !m/^:/ ? $_ : '*' } @context;
+    $conn->sendme(message->new(
+        command  => $type,
+        params   => [ length $command ? $command : '*', $code, @context, $desc ],
+        sentinel => 1
+    ));
 }
 
 sub server_notice {
@@ -392,6 +499,7 @@ sub done {
 
     # this is safe because ->send() is safe now.
     $conn->send("ERROR :Closing Link: $$conn{host} ($reason)");
+    $conn->send_labeled;
 
     # remove from connection the pool if it's still there.
     # if the connection has reserved a nick, release it.

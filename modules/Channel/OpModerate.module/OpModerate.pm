@@ -43,8 +43,9 @@ sub message_blocked {
         $lccommand,                 # command
         $user,                      # source
         $message,                   # text
-        force => 1,                 # force it! we know it got blocked once
-        op_moderated => 1           # send to ops only
+        force        => 1,          # force it! we know it got blocked once
+        op_moderated => 1,          # send to ops only
+        source_msg   => $can_fire->{source_msg}
     );
 
     # stopping the event tells can_message callbacks NOT to send error

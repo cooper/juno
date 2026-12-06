@@ -149,9 +149,9 @@ our %user_commands = (
         params => '-message -command * :'
     },
     TAGMSG => {
-        code   => \&tagmsg,
+        code   => \&privmsgnotice,
         desc   => 'send a tag-only message to a user or channel',
-        params => '-message -command *'
+        params => '-message -command * :(opt)'
     },
     MODE => {
         code   => \&mode,
@@ -212,6 +212,8 @@ sub init {
     $mod->register_capability('account-tag');
     $mod->register_capability('batch');
     $mod->register_capability('standard-replies');
+    $mod->register_capability('server-time');
+    $mod->register_capability('labeled-response');
 
     return 1;
 }
@@ -222,6 +224,7 @@ sub motd {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(motd => $user, $server);
         return 1;
     }
@@ -288,6 +291,7 @@ sub info {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(info => $user, $server);
         return 1;
     }
@@ -387,19 +391,28 @@ sub mode {
     return;
 }
 
-# PRIVMSG or NOTICE
+# PRIVMSG, NOTICE, or TAGMSG
 sub privmsgnotice {
     my ($user, $event, $msg, $command, $t_name, $message) = @_;
+
+    # TAGMSG is only for clients with message-tags. it has no text.
+    if (uc $command eq 'TAGMSG') {
+        if (!$user->has_cap('message-tags')) {
+            $user->numeric(ERR_UNKNOWNCOMMAND => $command);
+            return;
+        }
+        $message = '';
+    }
+
+    # no text to send
+    elsif (!length $message) {
+        $user->numeric('ERR_NOTEXTTOSEND');
+        return;
+    }
 
     # this may be used by modules hooking onto user.message_PRIVMSG.
     # it is used by Fantasy currently.
     $msg->{message} = $message;
-
-    # no text to send
-    if (!length $message) {
-        $user->numeric('ERR_NOTEXTTOSEND');
-        return;
-    }
 
     # lookup user/channel
     my $target =
@@ -409,34 +422,6 @@ sub privmsgnotice {
     # found
     if ($target) {
         $target->do_privmsgnotice($command, $user, $message, source_msg => $msg);
-        $msg->{target} = $target;
-        return 1;
-    }
-
-    # no such nick/channel
-    $user->numeric(ERR_NOSUCHNICK => $t_name);
-    return;
-}
-
-# TAGMSG
-sub tagmsg {
-    my ($user, $event, $msg, $command, $t_name) = @_;
-
-    # requires message-tags capability
-    return unless $user->has_cap('message-tags');
-    
-    # must have at least one client tag (starting with +)
-    my $tags = $msg->tags;
-    return unless $tags && grep /^\+/, keys %$tags;
-
-    # lookup user/channel
-    my $target =
-        $pool->lookup_user_nick($t_name) ||
-        $pool->lookup_channel($t_name);
-
-    # found
-    if ($target) {
-        $target->do_privmsgnotice($command, $user, '', tagmsg => 1, source_msg => $msg);
         $msg->{target} = $target;
         return 1;
     }
@@ -698,8 +683,10 @@ sub add_whois_callbacks {
             sub {
                 my ($quser, $ruser) = @_;
                 my @all_chans = @{ delete $channels{$quser} || [] };
+                my $prefixes = $ruser->has_cap('multi-prefix') ?
+                    'prefixes' : 'prefix';
                 return join ' ', map {
-                    $_->prefixes($quser).$_->{name}
+                    $_->$prefixes($quser).$_->{name}
                 } @all_chans;
             },
 
@@ -829,6 +816,7 @@ sub whois {
     # this does not apply to me; forward it.
     my $location = $server->location;
     if ($location != $me) {
+        $user->label_async;
         $location->forward(whois => $user, $quser, $server);
         return 1;
     }
@@ -903,6 +891,7 @@ sub _connect {
                 return;
             }
 
+            $user->label_async;
             $target_server->forward(
                 connect => $user, $connect_mask, $target_server);
             return 1;
@@ -1018,6 +1007,10 @@ sub add_who_callbacks {
             # IRCop
             $flags .= '*' if $quser->is_mode('ircop');
 
+            # bot (bot-mode)
+            $flags .= $me->umode_letter('bot') // ''
+                if $quser->is_mode('bot');
+
             # channel
             if (my $channel = $who->{channel}) {
                 my $prefixes = $ruser->has_cap('multi-prefix') ?
@@ -1037,7 +1030,7 @@ sub add_who_callbacks {
         # idle time
         l => sub {
             my ($ruser, $quser, $who, $fields) = @_;
-            my $last = $quser->conn->{last_command} if $quser->conn;
+            my $last = $quser->conn ? $quser->conn->{last_command} : 0;
             my $idle = time - ($last || 0);
             push @$fields, $idle;
         },
@@ -1257,6 +1250,7 @@ sub lusers {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(lusers => $user, $server);
         return 1;
     }
@@ -1313,6 +1307,7 @@ sub users {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(users => $user, $server);
         return 1;
     }
@@ -1500,6 +1495,7 @@ sub version {
 
     # if the server isn't me, forward it.
     if ($server != $me) {
+        $user->label_async;
         $server->forward(version => $user, $server);
         return 1;
     }
@@ -1604,6 +1600,7 @@ sub links {
 
     # if it's not the local server, pass this on.
     if (!$server->is_local) {
+        $user->label_async;
         $server->forward(links => $user, $server, $query_mask);
         return 1;
     }
@@ -1634,9 +1631,7 @@ sub links {
 # do a PRIVMSG and send it back to the user
 sub echo {
     my ($user, undef, $channel, $message) = @_;
-    my $continue = $channel->do_privmsgnotice(PRIVMSG => $user, $message);
-    $user->sendfrom($user->full, "PRIVMSG $$channel{name} :$message")
-        if $continue;
+    return $channel->do_privmsgnotice(PRIVMSG => $user, $message, echo => 1);
 }
 
 
@@ -1646,6 +1641,7 @@ sub admin {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(admin => $user, $server);
         return 1;
     }
@@ -1670,6 +1666,7 @@ sub _time {
 
     # this does not apply to me; forward it.
     if ($server && $server != $me) {
+        $user->label_async;
         $server->forward(time => $user, $server);
         return 1;
     }

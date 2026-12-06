@@ -267,13 +267,24 @@ sub privmsgnotice {
     return &privmsgnotice_status        if defined $opts{min_level};
 
     $target or return;
-    my $id  = $source->id;
-    my $tid = $target->id;
-    
-    # tagmsg has no message
-    return ":$id $cmd $tid" if $cmd eq 'TAGMSG';
+    return _privmsgnotice($source, $cmd, $target->id, $message, %opts);
+}
 
-    ":$id $cmd $tid :$message"
+# a PRIVMSG, NOTICE, or TAGMSG. it carries the msgid and time chosen by the
+# originating server and the sender's client-only tags. TAGMSG has no text.
+sub _privmsgnotice {
+    my ($source, $cmd, $target, $message, %opts) = @_;
+    my $tags = $opts{tags} || {};
+    my $is_tagmsg = $cmd eq 'TAGMSG';
+    return message->new(
+        source      => $source->id,
+        command     => $cmd,
+        params      => [ $target, $is_tagmsg ? () : $message ],
+        sentinel    => !$is_tagmsg,
+        tags        => { map { $_ => $tags->{$_} } grep {
+            $_ eq 'msgid' || $_ eq 'time' || substr($_, 0, 1) eq '+'
+        } keys %$tags }
+    )->data;
 }
 
 # Complex PRIVMSG
@@ -285,9 +296,7 @@ sub privmsgnotice {
 #
 sub privmsgnotice_smask {
     my ($to_server, $cmd, $source, undef, $message, %opts) = @_;
-    my $server_mask = $opts{serv_mask};
-    my $id = $source->id;
-    ":$id $cmd \$\$$server_mask :$message"
+    return _privmsgnotice($source, $cmd, '$$'.$opts{serv_mask}, $message, %opts);
 }
 
 # - Complex PRIVMSG
@@ -298,12 +307,7 @@ sub privmsgnotice_smask {
 sub privmsgnotice_opmod {
     my ($to_server, $cmd, $source, $target, $message, %opts) = @_;
     return if !$target->isa('channel');
-
-    return sprintf ':%s %s =%s :%s',
-    $source->id,
-    $cmd,
-    $target->name,
-    $message;
+    return _privmsgnotice($source, $cmd, '='.$target->name, $message, %opts);
 }
 
 # - Complex PRIVMSG
@@ -316,8 +320,8 @@ sub privmsgnotice_opmod {
 sub privmsgnotice_atserver {
     my ($to_server, $cmd, $source, undef, $message, %opts) = @_;
     return if !length $opts{atserv_nick} || !ref $opts{atserv_serv};
-    my $id = $source->id;
-    ":$id $cmd $opts{atserv_nick}\@$opts{atserv_serv}{sid} :$message"
+    my $target = "$opts{atserv_nick}\@$opts{atserv_serv}{sid}";
+    return _privmsgnotice($source, $cmd, $target, $message, %opts);
 }
 
 # - Complex PRIVMSG
@@ -334,9 +338,8 @@ sub privmsgnotice_status {
     my $letter = $ircd::channel_mode_prefixes{ $opts{min_level} } or return;
     $letter = $letter->[0];
 
-    my $id = $source->id;
-    my $ch_name = $channel->name;
-    ":$id $cmd \@$letter$ch_name :$message"
+    my $target = '@'.$letter.$channel->name;
+    return _privmsgnotice($source, $cmd, $target, $message, %opts);
 }
 
 # channel join
