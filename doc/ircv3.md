@@ -5,7 +5,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [capability negotiation](https://ircv3.net/specs/extensions/capability-negotiation)
 * [cap-notify](https://ircv3.net/specs/extensions/capability-negotiation#cap-notify)
 * [monitor](https://ircv3.net/specs/extensions/monitor)
-* [message-tags](https://ircv3.net/specs/extensions/message-tags)
+* [message-tags](https://ircv3.net/specs/extensions/message-tags),
+  including `TAGMSG` and client-only tags
 * [batch](https://ircv3.net/specs/extensions/batch)
     * [netsplit and netjoin](https://ircv3.net/specs/batches/netsplit)
 * [account-tag](https://ircv3.net/specs/extensions/account-tag)
@@ -22,3 +23,23 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [labeled-response](https://ircv3.net/specs/extensions/labeled-response)
 * [server-time](https://ircv3.net/specs/extensions/server-time)
 * [bot-mode](https://ircv3.net/specs/extensions/bot-mode)
+* [standard-replies](https://ircv3.net/specs/extensions/standard-replies)
+* [setname](https://ircv3.net/specs/extensions/setname)
+  (with the [Setname](modules.md#setname) module)
+* [UTF8ONLY](https://ircv3.net/specs/extensions/utf8-only)
+  (with the [Utf8Only](modules.md#utf8only) module)
+
+## Notes
+
+* Message tags are only relayed over JELP links. TS6 has no message tags, so
+  `TAGMSG` is not sent to TS6 servers, and messages from them get a new `msgid`
+  and `time` from the first juno server they reach.
+* Each tag is only sent to clients with the capability it belongs to: `account`
+  with `account-tag`, `batch` with `batch`, `label` with `labeled-response`,
+  `time` with `server-time`, and all others with `message-tags`.
+* Client tag data is limited to 4094 bytes. A line with more is rejected with
+  `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
+  limit of the connection class.
+* The `sasl` capability is offered once the SASL agent named in
+  `[ services ] saslserv` is on the network. Its value does not list the
+  available mechanisms.

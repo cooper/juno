@@ -619,9 +619,9 @@ appropriate uplink.
 $target->do_privmsgnotice('notice', $someone, 'hi there');
 ```
 
-* __$command__ - either 'privmsg' or 'notice'. case-insensitive.
+* __$command__ - 'privmsg', 'notice', or 'tagmsg'. case-insensitive.
 * __$source__ - user or server object which is the source of the message.
-* __$message__ - message text was it was received.
+* __$message__ - message text was it was received. ignored for `TAGMSG`.
 * __%opts__ - _optional_, a hash of options.
 
 __%opts__
@@ -631,6 +631,14 @@ __%opts__
  message. used when receiving remote messages.
 * __dont_forward__ - if specified, the message will NOT be forwarded to uplinks
   when user is not local.
+* __source_msg__ - the message object as it was received, if any. its
+  client-only tags are relayed, and if it came from a server, its `msgid` and
+  `time` are kept.
+* __tags__ - message tags to use instead of those determined from `source_msg`
+  (see [`message::privmsgnotice_tags()`](message.md#messageprivmsgnotice_tagssource-source_msg)).
+
+A local source user with the `echo-message` capability gets the message back
+as it was delivered, with the same tags.
 
 ### $user->do_privmsgnotice_local($command, $source, $message, %opts)
 
@@ -680,8 +688,8 @@ forcing the changes.
 Sends data with user as the source to all local users with at least one channel
 in common with user.
 
-User himself will also receive the message, regardless of whether he has
-joined any channels.
+The user also receives the message, regardless of whether it has joined any
+channels, unless it is a local user that is still registering.
 
 ```perl
 $user->send_to_channels('NICK steve');
@@ -691,6 +699,22 @@ $user->send_to_channels('NICK steve');
 * __$line__ - line of data WITHOUT a suffixing newline and carriage return.
 * __%opts__ - _optional_, a hash of options to pass to the underlying
 `sendfrom_to_many_with_opts()` function.
+
+### $user->do_setname($new_real)
+
+Changes user's real name, notifying local users and uplinks. Returns true if the
+real name changed.
+
+### $user->do_setname_local($new_real)
+
+Changes user's real name and tells local users in common channels who have the
+`setname` capability, including the user. Uplinks are not notified.
+
+### $user->message_tags
+
+Returns the message tags describing user, as a list of key/value pairs:
+`account` if the user is logged in and `bot` if the user has the bot user
+mode.
 
 ## Local-only methods
 
@@ -788,9 +812,46 @@ $user->server_notice('Hi!');
 
 * __$line__ - line of data WITHOUT a suffixing newline and carriage return.
 
+### $user->sendfail($command, $code, @context, $description)
+
+Sends an IRCv3 [standard reply](https://ircv3.net/specs/extensions/standard-replies).
+`sendwarn` and `sendnote` are the same for `WARN` and `NOTE`, and
+`sendstd($type, ...)` takes the type as its first argument. Clients without the
+`standard-replies` capability get a server notice instead.
+
+```perl
+$user->sendfail(SETNAME => INVALID_REALNAME => 'Realname is not valid');
+```
+
+* __$command__ - the command the reply is about, or `undef` for none (`*`).
+* __$code__ - the reply code.
+* __@context__ - _optional_, context parameters. any which are empty, have
+  spaces, or start with `:` are replaced with `*`.
+* __$description__ - human-readable description.
+
+### $user->sendstd_cap($cap, $type, $command, $code, @context, $description)
+
+Like [`->sendstd()`](#user-sendfailcommand-code-context-description), but for
+replies defined by the specification of a capability, such as
+`FAIL SETNAME`. The reply is only sent if user has that capability; otherwise,
+nothing is sent.
+
+### $user->label_async
+
+For [labeled-response](https://ircv3.net/specs/extensions/labeled-response):
+call this while handling a command whose response will come from another
+server. If the command produces no local response, the client is then not
+sent an empty `ACK`.
+
+The response to a labeled command is otherwise handled automatically: the
+lines sent to the client while the command is handled are held, then sent with
+the label, as a `labeled-response` batch if there are several, or as `ACK` if
+there are none.
+
 ### $user->has_cap($flag)
 
-Returns true if user has the specified client capability enabled.
+Returns true if user has the specified client capability enabled. For remote
+users, this is always false.
 
 ```perl
 if ($user->has_cap('away-notify')) {
@@ -871,7 +932,8 @@ user::sendfrom_to_many($user->full, 'NICK steve', $opts, @users);
 # to all of the users in @users other than $user
 ```
 
-* __$from__ - source string of the message.
+* __$from__ - source of the message. this can be a string, a server object, or
+  a user object. a user's [message tags](#user-message_tags) are added.
 * __$line__ - line of data WITHOUT a suffixing newline and carriage return.
 * __\%opts__ - _optional_, a hash reference of options.
 * __@users__ - list of users to send the data to.
@@ -880,8 +942,8 @@ user::sendfrom_to_many($user->full, 'NICK steve', $opts, @users);
 
 * __ignore__ - _optional_, user object to ignore. if ignored user is found in
   the provided list, they are skipped and will not receive the message.
-* __no_self__ - _optional_, if true, the user identified by the mask `$from`
-  will be skipped and will not receive the message.
+* __no_self__ - _optional_, if true, the user `$from` will be skipped and will
+  not receive the message.
 * __cap__ - _optional_, client capability. if provided, the message will only
   be sent to users with this capability enabled.
 * __alt__ - _optional_, alternate message to send to users without the

@@ -268,11 +268,15 @@ Opers are notified unless the source is a server or a service.
 
 ### SETNAME
     IRCv3 setname
+    encap target: *
     source: user
     propagation: broadcast
     parameters: new realname
 
 Changes the realname (gecos) of a user.
+
+juno sends this as `ENCAP * SETNAME`, so servers that don't know it pass it on.
+It accepts the plain `SETNAME` command too.
 
 Only clients with the `setname` capability will see this message.
 

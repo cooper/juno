@@ -29,7 +29,10 @@ __%opts__
   as well as strings
 * __params__ - _optional_, array reference of command parameters, or a single
   value is fine if there is just one parameter. strings and IRC objects are
-  permitted. undefined or empty parameters are ignored
+  permitted. undefined parameters are ignored, and empty ones are dropped
+  unless they are the last
+* __sentinel__ - _optional_, if true, the last parameter always has the `:`
+  prefix
 * __tags__ - _optional_, hash reference of message tags. string keys, values
   may be of any type mentioned above for params
 * __data__ - _optional_, IRC data
@@ -38,7 +41,7 @@ __%opts__
 
 IRC data, source, and command.
 
-### $msg->data
+### $msg->data($target)
 
 Retrieves or constructs IRC data for this message.
 
@@ -52,6 +55,17 @@ my $data = message->new(
 say $data; # :nick!ident@host PRIVMSG #channel :Hello everyone!
 ```
 
+* __$target__ - _optional_, the user or connection the data is for. only the
+  tags it has the capabilities for are included: `account` requires
+  `account-tag`, `batch` requires `batch`, `label` requires `labeled-response`,
+  `time` requires `server-time`, and all other tags require `message-tags`.
+  without a target, the data as it was received (if any) is returned, or else
+  all tags are included
+
+Tags from the server come before client-only tags. Connection and user send
+methods serialize message objects with the recipient as the target, so a
+message object can be sent to many users with each seeing the right tags.
+
 Returns the data.
 
 ### $msg->reset_data
@@ -63,7 +77,7 @@ reconstructed.
 
 ```perl
 my $msg = message->new(':nick!ident@host PRIVMSG #channel :Hi!');
-$msg->add_tag(account => 'someone');
+$msg->{params}[1] = 'Hello!';
 my $data = $msg->reset_data->data;
 ```
 
@@ -193,8 +207,9 @@ These matchers are available to all messages of the IRC client protocol.
 
 ## Message tags
 
-[Message tags](http://ircv3.net/specs/core/message-tags-3.2.html) allow
+[Message tags](https://ircv3.net/specs/extensions/message-tags) allow
 additional named parameters to be tagged onto existing message types.
+A tag without a value has the value `$message::TRUE`.
 
 ### $msg->tags
 
@@ -219,7 +234,7 @@ say 'nick is logged in as ', $msg->tag('account');
 
 ### $msg->set_tag($key => $value)
 
-Sets a message tag value.
+Sets a message tag value. If the value is undefined, the tag is removed.
 
 ```perl
 my $msg = message->new(':nick!ident@host PRIVMSG #channel :hi');
@@ -227,10 +242,44 @@ $msg->set_tag(account => 'nicholas');
 say $msg->data; # @account=nicholas :nick!ident@host PRIVMSG #channel :hi
 ```
 
+### $msg->client_tags
+
+Returns the client-only tags (those starting with `+`) as a list of key/value
+pairs.
+
+### $msg->copy
+
+Returns a new message like this one, with its own copies of the tags and
+parameters.
+
+### message::new_msgid()
+
+Returns a new [message ID](https://ircv3.net/specs/extensions/message-ids),
+unique across the network.
+
+### message::format_time($time)
+
+Returns a time (the current time if omitted) in the
+[server-time](https://ircv3.net/specs/extensions/server-time) format, with
+millisecond precision.
+
+### message::privmsgnotice_tags($source, $source_msg)
+
+Returns the tags shared by every copy of a `PRIVMSG`, `NOTICE`, or `TAGMSG`.
+
+* __$source__ - the user or server sending the message
+* __$source_msg__ - _optional_, the message as it was received. a message from
+  a server keeps the `msgid` and `time` chosen by the originating server, and
+  its client-only tags. a message from a client keeps its client-only tags if
+  the client has the `message-tags` capability. otherwise, new ones are made
+
+The `account` and `bot` tags describe the source as this server knows it.
+
 ## Message batch
 
-[Batches](http://ircv3.net/specs/extensions/batch-3.2.html) allow messages to be
-grouped as relating to a single operation.
+[Batches](https://ircv3.net/specs/extensions/batch) allow messages to be
+grouped as relating to a single operation. Batches always come from the local
+server.
 
 ### message->new_batch($batch_type, @params)
 
@@ -268,6 +317,9 @@ sent the batch termination message upon calling `->end_batch`.
 
 For any message, sets the batch to which it belongs. This adds the `batch`
 message tag and stores internally that it belongs to the given batch.
+
+`$msg` can itself be a batch, to nest it in another one. A user is sent the
+start of the outer batch before the start of the inner one.
 
 ```perl
 my $batch = message->new_batch('netsplit', $server->parent->name, $server->name);
