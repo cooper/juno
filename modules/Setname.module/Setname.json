@@ -5,11 +5,12 @@
    },
    "depends" : {
       "bases" : [
-         "UserCommands"
+         "UserCommands",
+         "Capabilities"
       ]
    },
    "description" : "IRCv3 setname extension",
    "name" : "Setname",
    "package" : "M::Setname",
-   "version" : "1.00"
+   "version" : "1.01"
 }

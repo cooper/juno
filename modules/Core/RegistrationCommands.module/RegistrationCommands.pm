@@ -18,7 +18,7 @@ package M::Core::RegistrationCommands;
 use warnings;
 use strict;
 use 5.010;
-use utils qw(col keys_values);
+use utils qw(col keys_values cut_to_limit);
 
 our ($api, $mod, $pool, $me);
 
@@ -216,7 +216,7 @@ sub rcmd_user {
     }
 
     $conn->{ident} = $args[0];
-    $conn->{real}  = $args[3];
+    $conn->{real}  = cut_to_limit('realname', $args[3]);
     $conn->fire(reg_user => @args[0,3]);
     $conn->reg_continue('id2');
 }
