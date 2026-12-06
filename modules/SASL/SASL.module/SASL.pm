@@ -241,11 +241,11 @@ sub update_user_info {
 
         # look for an existing user/conn by this nick.
         my $existing = $pool->nick_in_use($nick);
-        my $is_the_user = $user == $existing if $existing && $user;
-        my $is_the_conn = $conn == $existing if $existing;
+        my $is_the_user = $existing && $user && $user == $existing;
+        my $is_the_conn = $existing && $conn == $existing;
 
         # unless the nick belongs to the existing user, we have to kill it.
-        if (!$is_the_user && !$is_the_conn) {
+        if ($existing && !$is_the_user && !$is_the_conn) {
 
             # for connections, just drop them.
             if ($existing->isa('connection')) {

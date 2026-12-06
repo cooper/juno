@@ -45,9 +45,7 @@ sub init {
 
         # if it is 0 or undef, this is unlimited
         # overridden by connection class
-        my $limit = $user->conn->class_max('monitor') or return;
-
-        $supported->{MONITOR} = $limit;
+        $supported->{MONITOR} = $user->conn->class_max('monitor') || $yes;
     }, 'monitor.limit');
 
     # hooks for user changes.
@@ -111,14 +109,14 @@ sub monitor_add {
     while (my $nick = shift @$targets) {
 
         # limit reached
-        if (@$their_monitor >= $limit) {
+        if ($limit && @$their_monitor >= $limit) {
             push @limited, $nick, @$targets;
             last;
         }
 
         # skip nicks already being monitored
         $nick = irc_lc($nick);
-        next if $already_have{$nick};
+        next if $already_have{$nick}++;
 
         # add this user to the monitor table;
         # add this nick to the user's monitor instance
@@ -148,8 +146,9 @@ sub monitor_remove {
         $nick = irc_lc($nick);
         my $mon_inst      = $monitor->{$nick}        or next;
         my $their_monitor = $user->{monitor}         or next;
-        @$mon_inst        = grep { $_ != $user->id } @$mon_inst;
+        @$mon_inst        = grep { $_ ne $user->id } @$mon_inst;
         @$their_monitor   = grep { $_ ne $nick     } @$their_monitor;
+        delete $monitor->{$nick} if !@$mon_inst;
     }
 
     return 1;
@@ -158,8 +157,9 @@ sub monitor_remove {
 # MONITOR C
 sub monitor_clear {
     my $user = shift;
-    my $their_monitor = delete $user->{monitor} or return;
-    monitor_remove($user, $their_monitor, 1);
+    my $their_monitor = $user->{monitor} or return;
+    monitor_remove($user, [ @$their_monitor ], 1);
+    delete $user->{monitor};
 }
 
 # MONITOR L
@@ -193,7 +193,8 @@ sub split_numeric {
     my $base_length = length $user->simulate_numeric($numeric => '');
     my ($str_i, @strs) = -1;
     foreach my $entry (@entries) {
-        my $new_length = 3 + $base_length + length $entry;
+        my $new_length = $str_i == -1 ? 0 :
+            3 + $base_length + length($strs[$str_i]) + 1 + length $entry;
         if ($str_i == -1 || $new_length > 512) {
             $strs[++$str_i] = $entry;
             next;
@@ -219,7 +220,7 @@ sub monitor_signoff {
     my $mon_inst = $monitor->{ irc_lc($user->{nick}) } or return;
     foreach my $id (@$mon_inst) {
         my $listener = $pool->lookup_user($id) or next;
-        $listener->numeric(RPL_MONOFFLINE => $user->full);
+        $listener->numeric(RPL_MONOFFLINE => $user->{nick});
     }
 }
 
@@ -230,7 +231,7 @@ sub on_user_quit {
     monitor_clear($user) if $user->is_local;
 
     # notify clients monitoring this person
-    monitor_signon($user);
+    monitor_signoff($user);
 }
 
 $mod;

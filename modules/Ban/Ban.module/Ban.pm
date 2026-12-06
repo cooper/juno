@@ -321,7 +321,7 @@ sub ucmd_bans {
 
     # get optional flags
     # a = show all, even expired
-    my %opts = map { $_ => 1 } split //, $flags if length $flags;
+    my %opts = map { $_ => 1 } split //, $flags // '';
 
     # pick and sort bans
     my @bans = sort { $a->added <=> $b->added } grep {
@@ -376,7 +376,7 @@ sub handle_add {
     my ($type_name, $command, $source, $duration, $match, $reason) = @_;
     my $type = $ban_types{$type_name} or return;
     my $what = ucfirst($type->{hname} || 'ban');
-    my $user = $source if $source->isa('user');
+    my $user = $source->isa('user') ? $source : undef;
 
     # check that the duration is numeric
     my $seconds = string_to_seconds($duration);
@@ -458,7 +458,7 @@ sub handle_del {
     my ($type_name, $command, $source, $match) = @_;
     my $type = $ban_types{$type_name} or return;
     my $what = $type->{hname} || 'ban';
-    my $user = $source if $source->isa('user');
+    my $user = $source->isa('user') ? $source : undef;
 
     # find the ban by ID or matcher
     my $ban = ban_by_user_input($type_name, $match);

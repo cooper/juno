@@ -135,7 +135,7 @@ sub ucmd_invite {
     # channel does not exist. check if the name is valid.
     elsif (!utils::validchan($ch_name)) {
         $user->numeric(ERR_NOSUCHCHANNEL => $ch_name);
-        next;
+        return;
     }
 
     # fire the event to check if the user can invite.
@@ -168,11 +168,9 @@ sub ucmd_invite {
 sub on_user_get_invited {
     my ($t_user, $event, $i_user, $ch_name) = @_;
     return unless $t_user->is_local;
-    my @notify_users = $t_user;
 
     # the channel exists.
-    my $channel = $ch_name if ref $ch_name;
-    $channel  ||= $pool->lookup_channel($ch_name);
+    my $channel = ref $ch_name ? $ch_name : $pool->lookup_channel($ch_name);
     if ($channel) {
         $ch_name = $channel->name;
 
@@ -182,9 +180,6 @@ sub on_user_get_invited {
         # store the invite in the channel.
         # this is what we use to actually allow the user to join.
         $channel->{invite_pending}{ $t_user->id } = time;
-        
-        # possibly notify members of the channel
-        push @notify_users, $channel->users;
     }
 
     # if the invite list is full, remove the oldest entries.
@@ -198,26 +193,21 @@ sub on_user_get_invited {
 
     # store the invite in the user. this is used to track the max invites.
     $t_user->{invite_pending}{ irc_lc($ch_name) } = time;
-    $t_user->sendfrom($i_user->full, "INVITE $$t_user{nick} $ch_name");
-    
-    # notify the user and any other qualifying member with invite-notify
-    # notify other users of the channel
-    foreach my $user ($channel->users) {
 
-        # if this is not the target user
-        if ($user != $t_user) {
-            
-            # they must have invite-notify
-            next unless $user->has_cap('invite-notify');
-            
-            # they must have the privs to invite people
-            next if $user->fire(can_invite =>
-                $t_user, $ch_name, $channel, 1)->stopper;
-        }
-        
-        # notify the user
-        $user->sendfrom($i_user->full, "INVITE $$t_user{nick} $ch_name");
-    }
+    # invite-notify: also tell local members of the channel who have the
+    # privileges to invite people themselves.
+    my @notify = ($t_user, !$channel ? () : grep {
+        $_->has_cap('invite-notify') &&
+        !$_->fire(can_invite => $t_user, $ch_name, $channel, 1)->stopper
+    } $channel->real_local_users);
+
+    user::sendfrom_to_many_with_opts(
+        $i_user,
+        "INVITE $$t_user{nick} $ch_name",
+        undef,
+        @notify
+    );
+    return 1;
 }
 
 # user must be in the channel if it exists.
@@ -233,7 +223,7 @@ sub on_can_invite_source {
 
         # invite_must_exist says to end it here.
         $event->stop;
-        $user->numeric(ERR_NOSUCHCHANNEL => $channel->name)
+        $user->numeric(ERR_NOSUCHCHANNEL => $ch_name)
             unless $quiet;
         return;
     }
