@@ -24,6 +24,11 @@ use utils qw(conf v notice broadcast irc_match ref_to_list simplify);
 
 our ($api, $mod, $me, $pool, $conf);
 
+# filters for lines sent to clients, added by modules such as M::Utf8Only.
+# name => code reference which is passed the connection and a line and
+# returns the line to send.
+our %client_filters;
+
 sub init {
 
     # send unknown command. this is canceled by handlers.
@@ -313,6 +318,9 @@ sub send {
     my $name = $conn->type ? $conn->type->name : '(unregistered)';
     foreach my $msg (grep defined, @msg) {
         my $data = blessed $msg ? $msg->data($client) : ref $msg ? $$msg : $msg;
+        if ($client) {
+            $data = $_->($conn, $data) for values %client_filters;
+        }
 
         # server-time: stamp lines which don't already have a time.
         $data = _add_tag($data, 'time='.message::format_time())
