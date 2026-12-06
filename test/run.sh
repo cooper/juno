@@ -1,0 +1,135 @@
+#!/bin/sh
+# Runs the integration tests in test/ircv3.py against two juno servers linked
+# with JELP, listening on free local ports in a temporary directory. Some tests
+# also link fake servers to the first: fake.test (JELP) and fake6.test (TS6).
+#
+# Needs perl with juno's dependencies (see README; local/ is used if present)
+# and python3.
+#
+# usage: test/run.sh [test name ...]
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/juno-test.XXXXXX")
+PIDS=
+
+if [ -d "$ROOT/local/lib/perl5" ]; then
+    export PERL5LIB="$ROOT/local/lib/perl5${PERL5LIB:+:$PERL5LIB}"
+fi
+
+finish() {
+    status=$?
+    for pid in $PIDS; do kill "$pid" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+    if [ $status -eq 0 ]; then
+        rm -rf "$WORK"
+    else
+        echo "test servers' files are in $WORK" >&2
+    fi
+}
+trap finish EXIT
+trap 'exit 1' INT TERM
+
+# free ports: a client and a server port for each server, and a TS6 port
+read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 <<EOF
+$(python3 -c '
+import socket
+socks = [socket.socket() for _ in range(5)]
+for s in socks: s.bind(("127.0.0.1", 0))
+print(*(s.getsockname()[1] for s in socks))
+')
+EOF
+
+# setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
+#       EXTRA_LISTEN_OPTION
+setup() {
+    dir="$WORK/$1"
+    mkdir -p "$dir/etc" "$dir/var/log" "$dir/db"
+    for f in bin lib modules VERSION; do
+        ln -s "$ROOT/$f" "$dir/$f"
+    done
+    ln -s "$ROOT/etc/default.conf" "$dir/etc/default.conf"
+    ln -s "$ROOT/etc/ircd.motd.example" "$dir/etc/ircd.motd.example"
+
+    # every test client connects from the same address
+    sed -e 's/^\( *max_perip *= *\)[0-9]*/\1500/' \
+        -e 's/^\( *max_globalperip *= *\)[0-9]*/\11000/' \
+        "$ROOT/etc/class.conf" > "$dir/etc/class.conf"
+
+    cat > "$dir/etc/ircd.conf" <<CONF
+[ server ]
+    network     = 'TestNet'
+    name        = '$1.test'
+    description = 'test server $1.test'
+    id          = $2
+[ api ]
+    Core
+    Alias
+    SASL
+    JELP
+    TS6
+    Channel::Invite
+    Channel::Key
+    Channel::Limit
+    Channel::Secret
+    Channel::OpModerate
+    Channel::Fantasy
+    Ban::Kline
+    Ban::Resv
+    Monitor
+    Setname
+    Utf8Only
+    Modules
+    Cloak
+[ file ]
+    motd = 'etc/ircd.motd.example'
+    log  = 'var/log/ircd.log'
+[ users ]
+    automodes = '+ix'
+[ services ]
+    nickserv = 'NickServ'
+    saslserv = 'SaslServ'
+[ listen: 127.0.0.1 ]
+    port = [ $3, $4 ]
+    $8
+[ connect: $5.test ]
+    address          = [ '127.0.0.1' ]
+    port             = $6
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    $7
+[ connect: fake.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+[ connect: fake6.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    ircd             = 'charybdis'
+[ oper: admin ]
+    class      = 'netadmin'
+    host       = [ '*@*' ]
+    password   = 'test'
+    encryption = 'none'
+    flags      = [ 'all' ]
+    notices    = [ 'all' ]
+[ include: class.conf ]
+CONF
+
+    (cd "$dir" && exec perl bin/ircd "$dir" NOFORK > "$dir/out.log" 2>&1) &
+    PIDS="$PIDS $!"
+}
+
+setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "ts6port = [ $A_TS6 ]"
+sleep 2
+setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
+    auto_timer       = 3' ''
+
+export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
+export JUNO_TEST_LOG="$WORK/a/var/log/ircd.log"
+python3 "$ROOT/test/ircv3.py" --wait-link
+python3 "$ROOT/test/ircv3.py" "$@"

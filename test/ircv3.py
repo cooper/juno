@@ -1,0 +1,1013 @@
+#!/usr/bin/env python3
+# Integration tests for juno, mostly for IRCv3 features. They need two juno
+# servers linked with JELP; test/run.sh sets them up and runs this. Some tests
+# link fake servers to the first: fake.test (JELP) and fake6.test (TS6).
+#
+# environment:
+#   JUNO_TEST_A     client port of the first server (a.test)
+#   JUNO_TEST_B     client port of the second server (b.test)
+#   JUNO_TEST_A_TS6 TS6 port of the first server
+#   JUNO_TEST_LOG   log file of the first server
+#
+# usage: ircv3.py [--wait-link] [test name ...]
+import os, re, sys, time, socket, itertools, traceback
+
+# lines are decoded with surrogateescape, so invalid UTF-8 can be detected
+sys.stdout.reconfigure(errors='backslashreplace')
+
+A = int(os.environ.get('JUNO_TEST_A', 16667))
+B = int(os.environ.get('JUNO_TEST_B', 26667))
+A_TS6 = int(os.environ.get('JUNO_TEST_A_TS6', 16668))
+LOG = os.environ.get('JUNO_TEST_LOG', '')
+
+ALL = ['message-tags', 'echo-message', 'account-tag', 'batch', 'server-time',
+       'labeled-response', 'setname', 'standard-replies', 'away-notify',
+       'chghost', 'invite-notify', 'extended-join', 'multi-prefix',
+       'userhost-in-names', 'account-notify']
+
+# a client connection
+class C:
+    def __init__(s, nick, port=A, caps=None, user='u', real='Real Name'):
+        s.nick = nick
+        s.sock = socket.create_connection(('127.0.0.1', port))
+        s.sock.settimeout(0.2)
+        s.buf, s.log, s.acked = b'', [], []
+        if caps is not None:
+            s.send('CAP LS 302')
+        s.send(f'NICK {nick}')
+        s.send(f'USER {user} 0 * :{real}')
+        if caps is not None:
+            offered, end = set(), time.time() + 3
+            while time.time() < end:
+                for l in s.read(0.3):
+                    if ' CAP ' in l and ' LS ' in l:
+                        offered.update(t.split('=')[0]
+                            for t in l.split(' :', 1)[1].split())
+                        if ' LS * ' not in l:
+                            end = 0
+            want = [c for c in caps if c in offered]
+            if want:
+                s.send('CAP REQ :' + ' '.join(want))
+                if ' ACK ' in s.wait(' CAP '):
+                    s.acked = want
+            s.send('CAP END')
+        s.wait(' 001 ')
+        s.read(0.5)
+
+    def send(s, line):
+        if isinstance(line, str):
+            line = line.encode('utf-8', 'surrogateescape')
+        s.sock.sendall(line + b'\r\n')
+
+    def read(s, t=0.6):
+        out, end = [], time.time() + t
+        while time.time() < end:
+            try:
+                d = s.sock.recv(65536)
+                if not d:
+                    break
+                s.buf += d
+            except socket.timeout:
+                pass
+            while b'\r\n' in s.buf:
+                l, s.buf = s.buf.split(b'\r\n', 1)
+                l = l.decode('utf-8', 'surrogateescape')
+                if l.startswith('PING'):
+                    s.send('PONG' + l[4:])
+                    continue
+                out.append(l)
+                s.log.append(l)
+        return out
+
+    def wait(s, what, t=5):
+        end = time.time() + t
+        while time.time() < end:
+            for l in s.read(0.3):
+                if what in l:
+                    return l
+        raise Exception(f'{s.nick}: timeout waiting for {what}; '
+                        f'log tail: {s.log[-10:]}')
+
+# wait for the servers to be linked
+if '--wait-link' in sys.argv:
+    end = time.time() + 30
+    while time.time() < end:
+        try:
+            c = C('linkwait', A)
+            c.send('LINKS')
+            if any('b.test' in l for l in c.read(1.5)):
+                sys.exit(0)
+        except Exception:
+            pass
+        time.sleep(1)
+    sys.exit('servers did not link')
+
+_n = itertools.count()
+results = []
+only = set(sys.argv[1:])
+
+def nick(base):
+    return f'{base}{next(_n)}'
+
+def tags_of(line):
+    if not line.startswith('@'):
+        return {}
+    out = {}
+    for t in line[1:].split(' ', 1)[0].split(';'):
+        k, _, v = t.partition('=')
+        out[k] = v
+    return out
+
+def strip_tags(line):
+    return line.split(' ', 1)[1] if line.startswith('@') else line
+
+def cmd_of(line):
+    parts = strip_tags(line).split(' ')
+    return parts[1] if parts[0].startswith(':') else parts[0]
+
+def params_of(line):
+    parts = strip_tags(line).split(' ')
+    if parts[0].startswith(':'):
+        parts = parts[1:]
+    out = []
+    for i, p in enumerate(parts[1:]):
+        if p.startswith(':'):
+            out.append(' '.join(parts[1 + i:])[1:])
+            break
+        out.append(p)
+    return out
+
+def find(lines, pred):
+    return [l for l in lines if pred(l)]
+
+def test(fn):
+    name = fn.__name__
+    if only and name not in only:
+        return fn
+    try:
+        fn()
+        results.append((name, True, ''))
+        print(f'PASS {name}')
+    except AssertionError as e:
+        results.append((name, False, str(e)))
+        print(f'FAIL {name}: {e}')
+    except Exception as e:
+        results.append((name, False, repr(e)))
+        print(f'ERROR {name}: {e!r}')
+        traceback.print_exc()
+    return fn
+
+def client(base, port=A, caps=None, **kw):
+    return C(nick(base), port, caps=caps, **kw)
+
+def drain(*cs, t=0.8):
+    time.sleep(t)
+    return [c.read(0.3) for c in cs]
+
+def join(chan, *cs):
+    for c in cs:
+        c.send(f'JOIN {chan}')
+    drain(*cs, t=1.2)
+
+def alive(c):
+    c.send('PING :still-here')
+    return bool(find(c.read(1), lambda l: 'PONG' in l and 'still-here' in l))
+
+def raw(port=A):
+    s = socket.create_connection(('127.0.0.1', port))
+    s.settimeout(0.2)
+    return s
+
+def raw_read(s, t=1.0):
+    buf, end = b'', time.time() + t
+    while time.time() < end:
+        try:
+            d = s.recv(65536)
+            if not d:
+                buf += b'\r\n<closed>'
+                break
+            buf += d
+        except socket.timeout:
+            pass
+        except (ConnectionResetError, BrokenPipeError):
+            buf += b'\r\n<closed>'
+            break
+    return buf.decode('utf-8', 'replace').split('\r\n')
+
+def log_size():
+    try:
+        with open(LOG, 'rb') as f:
+            return len(f.read())
+    except (FileNotFoundError, IsADirectoryError):
+        return 0
+
+def log_since(pos):
+    try:
+        with open(LOG, 'rb') as f:
+            return f.read()[pos:].decode('utf-8', 'replace')
+    except (FileNotFoundError, IsADirectoryError):
+        return ''
+
+def ls_caps():
+    c = client('ls', caps=[])
+    c.send('CAP LS 302')
+    caps = {}
+    for l in c.read(1):
+        if ' CAP ' in l and ' LS ' in l:
+            for tok in l.split(' :', 1)[1].split():
+                k, _, v = tok.partition('=')
+                caps[k] = v
+    return caps
+
+# true if a line read by a client was valid UTF-8
+def valid_utf8(line):
+    return not re.search('[\udc80-\udcff]', line)
+
+# a fake JELP server, fake.test (SID 9), linked to a.test
+class Fake:
+    def __init__(s, desc=b'fake server'):
+        s.sock = raw()
+        s.buf, s.log = b'', []
+        s.send(b'SERVER 9 fake.test 22.00 13.40 %d :%s' % (int(time.time()), desc),
+               'PASS test')
+        s.ready = s.wait(lambda l: l in ('READY', '<closed>'), 10) == 'READY'
+        if s.ready:
+            s.send('READY')     # ask for a.test's burst
+
+    def send(s, *lines):
+        s.sock.sendall(b''.join(
+            (l if isinstance(l, bytes) else l.encode()) + b'\r\n' for l in lines))
+
+    def read(s, t=0.5):
+        out, end = [], time.time() + t
+        while time.time() < end and '<closed>' not in s.log:
+            try:
+                d = s.sock.recv(65536)
+                if not d:
+                    out.append('<closed>')
+                    break
+                s.buf += d
+            except socket.timeout:
+                pass
+            except (ConnectionResetError, BrokenPipeError):
+                out.append('<closed>')
+                break
+            while b'\r\n' in s.buf:
+                l, s.buf = s.buf.split(b'\r\n', 1)
+                l = l.decode('utf-8', 'surrogateescape')
+                if cmd_of(l) == 'PING':
+                    s.pong(l)
+                    continue
+                out.append(l)
+        s.log += out
+        return out
+
+    def pong(s, ping):
+        s.send(':9 PONG ' + ' '.join(params_of(ping)))
+
+    def wait(s, pred, t=5):
+        end = time.time() + t
+        while time.time() < end and '<closed>' not in s.log:
+            for l in s.read(0.3):
+                if pred(l):
+                    return l
+        return None
+
+    # the UID a.test gave a user, from its burst
+    def uid(s, nick):
+        s.read(1)
+        uids = [params_of(l)[0] for l in s.log
+                if cmd_of(l) == 'UID' and params_of(l)[3] == nick]
+        assert uids, f'no UID for {nick} in the burst'
+        return uids[0]
+
+    def close(s):
+        s.sock.close()
+        time.sleep(1)       # let a.test notice
+
+# a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test
+class Fake6(Fake):
+    def __init__(s):
+        s.sock = raw(A_TS6)
+        s.buf, s.log = b'', []
+        s.send('PASS test TS 6 :9ZZ',
+               'CAPAB :QS EX CHW IE KLN KNOCK TB UNKLN CLUSTER ENCAP SERVICES '
+               'RSFNC SAVE EUID EOPMOD BAN MLOCK',
+               'SERVER fake6.test 1 :fake ts6',
+               f'SVINFO 6 6 0 :{int(time.time())}')
+        s.ready = s.wait(lambda l: cmd_of(l) in ('SVINFO', 'ERROR')
+                         or l == '<closed>', 10)
+        s.ready = s.ready and cmd_of(s.ready) == 'SVINFO'
+        s.read(1)           # the burst
+
+    def pong(s, ping):
+        source = ping[1:].split(' ')[0] if ping.startswith(':') else None
+        s.send(f':9ZZ PONG fake6.test :{source or params_of(ping)[0]}')
+
+CAPS = ls_caps()
+
+@test
+def cap_ls_advertises_expected():
+    want = ['message-tags', 'server-time', 'echo-message', 'account-tag',
+            'batch', 'labeled-response', 'setname', 'standard-replies']
+    missing = [w for w in want if w not in CAPS]
+    assert not missing, f'missing caps {missing}; LS={sorted(CAPS)}'
+    assert 'name' not in CAPS, 'bogus cap "name" advertised'
+
+@test
+def isupport_tokens():
+    c = client('isup', caps=[])
+    c.send('VERSION')
+    lines = c.read(1)
+    toks = set()
+    for l in find(lines, lambda l: ' 005 ' in l):
+        toks.update(t.split('=')[0] for t in strip_tags(l).split(' :')[0].split()[3:])
+    for t in ['UTF8ONLY', 'BOT']:
+        assert t in toks, f'{t} missing from ISUPPORT: {sorted(toks)}'
+
+def privmsg_scenario(cmdline_tags='+example=a\\sb;+draft/react=lol', text='hello world'):
+    a = client('pa', A, caps=ALL)
+    b = client('pb', A, caps=[])
+    c = client('pc', B, caps=ALL)
+    d = client('pd', B)
+    ch = f'#t{next(_n)}'
+    join(ch, a, b, c, d)
+    a.send(f'@{cmdline_tags} PRIVMSG {ch} :{text}')
+    la, lb, lc, ld = drain(a, b, c, d, t=1.5)
+    return ch, (a, b, c, d), (la, lb, lc, ld)
+
+@test
+def channel_privmsg_tags_and_msgid():
+    ch, _, (la, lb, lc, ld) = privmsg_scenario()
+    pa = find(la, lambda l: 'PRIVMSG' in l)
+    pb = find(lb, lambda l: 'PRIVMSG' in l)
+    pc = find(lc, lambda l: 'PRIVMSG' in l)
+    pd = find(ld, lambda l: 'PRIVMSG' in l)
+    assert pa and pb and pc and pd, f'not delivered everywhere: {pa} {pb} {pc} {pd}'
+    ta, tc = tags_of(pa[0]), tags_of(pc[0])
+    assert 'msgid' in ta and 'msgid' in tc, f'msgid missing {pa} {pc}'
+    assert ta['msgid'] == tc['msgid'], f'msgid differs: echo {ta["msgid"]} vs remote {tc["msgid"]}'
+    assert ta.get('+example') == 'a\\sb' and tc.get('+example') == 'a\\sb', f'client tag not relayed: {pa} {pc}'
+    assert tc.get('+draft/react') == 'lol', f'client tag not relayed remotely: {pc}'
+    assert 'time' in ta and 'time' in tc, f'time missing: {pa} {pc}'
+    assert re.match(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$', ta['time']), ta['time']
+    assert not pb[0].startswith('@') and not pd[0].startswith('@'), f'tags sent to non-tag clients: {pb} {pd}'
+
+@test
+def client_cannot_spoof_server_tags():
+    a = client('sa', A, caps=ALL)
+    c = client('sc', B, caps=ALL)
+    e = client('se', A, caps=ALL)
+    a.send(f'@msgid=SPOOF;account=admin;time=2000-01-01T00:00:00.000Z;batch=x;+ok=1 PRIVMSG {c.nick} :hi')
+    a.send(f'@msgid=SPOOF;account=admin;time=2000-01-01T00:00:00.000Z;batch=x;+ok=1 PRIVMSG {e.nick} :hi')
+    la, lc, le = drain(a, c, e, t=1.2)
+    for who, ls in (('remote', lc), ('local', le), ('echo', la)):
+        p = find(ls, lambda l: 'PRIVMSG' in l)
+        assert p, f'{who} did not get message: {ls}'
+        for l in p:
+            t = tags_of(l)
+            assert t.get('msgid') != 'SPOOF', f'{who}: spoofed msgid relayed: {l}'
+            assert 'account' not in t, f'{who}: spoofed account relayed: {l}'
+            assert not t.get('time', '').startswith('2000'), f'{who}: spoofed time: {l}'
+            assert 'batch' not in t, f'{who}: spoofed batch: {l}'
+            assert t.get('+ok') == '1', f'{who}: client tag lost: {l}'
+
+@test
+def echo_privmsg_to_remote_user():
+    a = client('ea', A, caps=ALL)
+    c = client('ec', B, caps=ALL)
+    a.send(f'PRIVMSG {c.nick} :yo')
+    la, lc = drain(a, c, t=1.2)
+    pa = find(la, lambda l: 'PRIVMSG' in l)
+    pc = find(lc, lambda l: 'PRIVMSG' in l)
+    assert pc, 'remote user did not receive'
+    assert pa, f'no echo for message to remote user: {la}'
+    assert tags_of(pa[0]).get('msgid') == tags_of(pc[0]).get('msgid'), f'{pa} vs {pc}'
+
+@test
+def tagmsg_channel_local_and_remote():
+    a = client('ta', A, caps=ALL)
+    b = client('tb', A, caps=[])
+    c = client('tc', B, caps=ALL)
+    d = client('td', B, caps=['echo-message'])
+    ch = f'#tag{next(_n)}'
+    join(ch, a, b, c, d)
+    a.send(f'@+typing=active TAGMSG {ch}')
+    la, lb, lc, ld = drain(a, b, c, d, t=1.5)
+    assert find(la, lambda l: 'TAGMSG' in l), f'no TAGMSG echo: {la}'
+    assert not find(lb, lambda l: 'TAGMSG' in l), f'TAGMSG to non-tags client: {lb}'
+    pc = find(lc, lambda l: 'TAGMSG' in l)
+    assert pc, f'remote member did not get TAGMSG: {lc}'
+    assert tags_of(pc[0]).get('+typing') == 'active', pc
+    assert not find(ld, lambda l: 'TAGMSG' in l), f'TAGMSG to remote non-tags client: {ld}'
+
+@test
+def tagmsg_remote_user():
+    a = client('tu', A, caps=ALL)
+    c = client('tv', B, caps=ALL)
+    a.send(f'@+typing=active TAGMSG {c.nick}')
+    la, lc = drain(a, c, t=1.2)
+    pc = find(lc, lambda l: 'TAGMSG' in l)
+    assert pc and tags_of(pc[0]).get('+typing') == 'active', f'remote TAGMSG: {lc}'
+    assert find(la, lambda l: 'TAGMSG' in l), f'no echo: {la}'
+
+@test
+def numerics_have_no_msgid():
+    a = client('nm', A, caps=ALL)
+    a.send('WHOIS ' + a.nick)
+    la = a.read(1)
+    n = find(la, lambda l: ' 311 ' in l)
+    assert n, la
+    assert 'msgid' not in tags_of(n[0]), f'msgid on numeric: {n[0]}'
+
+@test
+def no_tags_without_caps():
+    d = client('nt', A)  # no CAP at all
+    d.send('WHOIS ' + d.nick)
+    ld = d.read(1)
+    assert ld and not any(l.startswith('@') for l in ld), ld
+
+@test
+def labeled_response_ack_and_batch():
+    a = client('la', A, caps=ALL)
+    b = client('lb', A, caps=['message-tags'])
+    # single response line: PONG
+    a.send('@label=one PING :abc')
+    l1 = a.read(1)
+    pong = find(l1, lambda l: 'PONG' in l)
+    assert pong and tags_of(pong[0]).get('label') == 'one', f'PING label: {l1}'
+    # echo carries the label
+    a.send(f'@label=two PRIVMSG {b.nick} :hi')
+    l2 = a.read(1)
+    e = find(l2, lambda l: 'PRIVMSG' in l)
+    assert e and tags_of(e[0]).get('label') == 'two', f'echo label: {l2}'
+    # receiver must not see label
+    lb = b.read(0.5)
+    assert all('label' not in tags_of(l) for l in lb), lb
+    # multi-line response -> batch
+    a.send(f'@label=three WHOIS {b.nick}')
+    l3 = a.read(1)
+    starts = find(l3, lambda l: ' BATCH +' in l or strip_tags(l).startswith('BATCH +') or ('BATCH' in l and 'labeled-response' in l))
+    assert starts and tags_of(starts[0]).get('label') == 'three' and 'labeled-response' in starts[0], f'batch: {l3}'
+    ref = re.search(r'BATCH \+(\S+)', starts[0]).group(1)
+    inner = find(l3, lambda l: tags_of(l).get('batch') == ref)
+    assert len(inner) >= 2, f'batched lines: {l3}'
+    assert find(l3, lambda l: f'BATCH -{ref}' in l), f'no batch end: {l3}'
+    # no response -> ACK (PONG from client produces nothing)
+    a.send('@label=four PONG :x')
+    l4 = a.read(1)
+    ack = find(l4, lambda l: ' ACK' in l or strip_tags(l).startswith('ACK') or cmd_of(l) == 'ACK')
+    assert ack and tags_of(ack[0]).get('label') == 'four', f'ACK: {l4}'
+
+@test
+def labeled_response_not_without_cap():
+    a = client('ln', A, caps=['message-tags', 'batch'])
+    a.send('@label=x PING :abc')
+    l1 = a.read(1)
+    assert all('label' not in tags_of(l) for l in l1), l1
+
+@test
+def labeled_response_empty_label_ignored():
+    a = client('le', A, caps=ALL)
+    a.send('@label= PING :abc')
+    a.send('@label= PONG :abc')
+    l1 = a.read(1)
+    assert find(l1, lambda l: cmd_of(l) == 'PONG'), l1
+    assert all('label' not in tags_of(l) for l in l1), f'empty label used: {l1}'
+    assert not find(l1, lambda l: cmd_of(l) == 'ACK'), l1
+
+@test
+def setname_flow():
+    a = client('na', A, caps=ALL)
+    b = client('nb', A, caps=['setname'])
+    x = client('nx', A, caps=[])
+    c = client('nc', B, caps=['setname'])
+    ch = f'#sn{next(_n)}'
+    join(ch, a, b, x, c)
+    a.send('SETNAME :Brand New Name')
+    la, lb, lx, lc = drain(a, b, x, c, t=1.5)
+    assert find(la, lambda l: 'SETNAME' in l and 'Brand New Name' in l), f'no SETNAME to self: {la}'
+    assert find(lb, lambda l: 'SETNAME' in l), f'local cap member: {lb}'
+    assert not find(lx, lambda l: 'SETNAME' in l), f'non-cap member got SETNAME: {lx}'
+    assert find(lc, lambda l: 'SETNAME' in l and a.nick in l), f'remote cap member: {lc}'
+    c.send(f'WHOIS {a.nick}')
+    w = c.read(1)
+    assert find(w, lambda l: ' 311 ' in l and 'Brand New Name' in l), f'remote WHOIS realname: {w}'
+
+@test
+def setname_too_long_fails():
+    a = client('nl', A, caps=ALL)
+    a.send('SETNAME :' + 'x' * 600)
+    la = a.read(1)
+    assert find(la, lambda l: 'FAIL SETNAME INVALID_REALNAME' in l), la
+
+@test
+def utf8only_valid_passes():
+    a = client('ua', A, caps=ALL)
+    b = client('ub', A, caps=[])
+    a.send(f'PRIVMSG {b.nick} :caf\u00e9 \u2603')
+    la, lb = drain(a, b)
+    p = find(lb, lambda l: 'PRIVMSG' in l)
+    assert p and p[0].endswith('caf\u00e9 \u2603'), f'valid utf8 mangled: {p}'
+    assert not find(la, lambda l: 'INVALID_UTF8' in l), f'valid utf8 flagged: {la}'
+
+@test
+def utf8only_invalid_rejected():
+    a = client('ui', A, caps=ALL)
+    b = client('uj', A, caps=[])
+    a.send(f'PRIVMSG {b.nick} :bad '.encode() + b'\xff\xfe bytes')
+    la, lb = drain(a, b)
+    assert find(la, lambda l: 'INVALID_UTF8' in l), f'no FAIL/WARN INVALID_UTF8: {la}'
+    assert not find(lb, lambda l: 'PRIVMSG' in l), f'invalid utf8 delivered: {lb}'
+
+@test
+def bot_mode():
+    bot = client('bot', A, caps=ALL)
+    a = client('bw', A, caps=ALL)
+    c = client('bc', B, caps=ALL)
+    bot.send(f'MODE {bot.nick} +B')
+    drain(bot)
+    join(f'#bot{next(_n)}', bot, a)  # users are +i; WHO needs a shared channel
+    bot.send(f'PRIVMSG {a.nick} :beep')
+    bot.send(f'PRIVMSG {c.nick} :beep')
+    la, lc = drain(a, c, t=1.2)
+    p = find(la, lambda l: 'PRIVMSG' in l)
+    assert p and 'bot' in tags_of(p[0]), f'no bot tag locally: {p}'
+    p = find(lc, lambda l: 'PRIVMSG' in l)
+    assert p and 'bot' in tags_of(p[0]), f'no bot tag remotely: {p}'
+    a.send(f'WHOIS {bot.nick}')
+    w = a.read(1)
+    assert find(w, lambda l: ' 335 ' in l), f'no RPL_WHOISBOT: {w}'
+    a.send(f'WHO {bot.nick}')
+    w = a.read(1)
+    r = find(w, lambda l: ' 352 ' in l)
+    assert r and 'B' in strip_tags(r[0]).split(' ')[8], f'no B in WHO flags: {r}'
+
+@test
+def standard_replies_fallback_without_cap():
+    a = client('sr', A, caps=[])
+    a.send('SETNAME :' + 'y' * 600)
+    la = a.read(1)
+    assert not find(la, lambda l: cmd_of(l) in ('FAIL', 'WARN', 'NOTE')), f'FAIL sent to non-cap client: {la}'
+
+@test
+def time_tag_on_other_messages():
+    a = client('ti', A, caps=['server-time'])
+    b = client('tj', A, caps=[])
+    ch = f'#ti{next(_n)}'
+    join(ch, a)
+    b.send(f'JOIN {ch}')
+    la = drain(a)[0]
+    j = find(la, lambda l: 'JOIN' in l)
+    assert j and 'time' in tags_of(j[0]), f'no time on JOIN for server-time client: {la}'
+
+@test
+def message_tags_parsing_escapes():
+    a = client('pe', A, caps=ALL)
+    b = client('pf', A, caps=ALL)
+    a.send(f'@+v=a\\:b\\sc\\\\d\\r\\n;+empty=;+bare PRIVMSG {b.nick} :x')
+    lb = drain(b)[0]
+    p = find(lb, lambda l: 'PRIVMSG' in l)
+    assert p, lb
+    t = tags_of(p[0])
+    assert t.get('+v') == 'a\\:b\\sc\\\\d\\r\\n', f'escape roundtrip: {p[0]}'
+    assert '+bare' in t, p[0]
+    assert ';;' not in p[0].split(' ')[0] and not p[0].split(' ')[0].endswith(';'), p[0]
+
+@test
+def tagmsg_without_message_tags_cap():
+    a = client('tw', A, caps=['echo-message'])
+    b = client('tx', A, caps=ALL)
+    a.send(f'@+typing=active TAGMSG {b.nick}')
+    lb = drain(b)[0]
+    assert not find(lb, lambda l: 'TAGMSG' in l), f'TAGMSG from non-message-tags client relayed: {lb}'
+
+@test
+def batch_not_sent_without_cap():
+    # covered indirectly: no BATCH lines to non-batch clients during labeled WHOIS
+    a = client('bn', A, caps=['labeled-response', 'message-tags'])
+    a.send(f'@label=z WHOIS {a.nick}')
+    la = a.read(1)
+    assert not find(la, lambda l: cmd_of(l) == 'BATCH'), la
+
+# --- message tags size limit ---
+
+@test
+def tags_up_to_4094_bytes_accepted():
+    a = client('tl', A, caps=ALL)
+    b = client('tm', A, caps=ALL)
+    # tag data = '+a=' + 4091 bytes = 4094, longer than the 2048 line limit
+    a.send(f'@+a={"x" * 4091} PRIVMSG {b.nick} :hi')
+    lb = drain(b)[0]
+    p = find(lb, lambda l: cmd_of(l) == 'PRIVMSG')
+    assert p, f'legal tag data not delivered: {[l[:80] for l in lb]}'
+    assert tags_of(p[0]).get('+a') == 'x' * 4091, 'client tag altered'
+    assert alive(a), 'sender was disconnected'
+
+@test
+def tags_over_4094_bytes_rejected_with_417():
+    a = client('tn', A, caps=ALL)
+    b = client('to', A, caps=ALL)
+    a.send(f'@+a={"x" * 4092} PRIVMSG {b.nick} :hi')
+    la, lb = drain(a, b)
+    assert find(la, lambda l: ' 417 ' in l), f'no 417: {[l[:80] for l in la]}'
+    assert not find(lb, lambda l: cmd_of(l) == 'PRIVMSG'), 'over-limit message delivered'
+    assert alive(a), 'sender was disconnected instead of getting 417'
+
+@test
+def tags_unbounded_line_still_disconnects():
+    s = raw()
+    s.sendall(b'NICK huge' + str(next(_n)).encode() + b'\r\nUSER u 0 * :r\r\n')
+    raw_read(s, 1.0)
+    try:
+        for _ in range(20):                 # no newline ever
+            s.sendall(b'@+a=' + b'x' * 1000)
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+    lines = raw_read(s, 1.5)
+    assert find(lines, lambda l: l.startswith('ERROR') or l == '<closed>'), \
+        f'no disconnect: {lines[-3:]}'
+
+@test
+def message_part_still_limited():
+    a = client('tp', A, caps=ALL)
+    a.send(f'@+a=b PRIVMSG x :{"y" * 3000}')
+    la = a.read(1.5)
+    assert find(la, lambda l: cmd_of(l) == 'ERROR'), f'long message part not limited: {la}'
+
+@test
+def tag_section_ends_like_the_parser():
+    # NUL and CR are dropped, and a tab ends the tags like a space does, so
+    # neither can make room for a longer message part
+    for line in (b'@' + b'\0' * 3000 + b' PRIVMSG x :' + b'y' * 3000,
+                 b'@+a=b\tPRIVMSG\tx\t:' + b'y' * 3000):
+        a = client('tr', A, caps=ALL)
+        a.send(line)
+        la = a.read(1.5)
+        assert find(la, lambda l: cmd_of(l) == 'ERROR'), \
+            f'long message part not limited: {line[:12]}: {la}'
+
+# --- CAP negotiation ---
+
+def cap_list(c):
+    c.send('CAP LIST')
+    l = c.wait(' LIST ')
+    return set(l.split(' :', 1)[1].split())
+
+@test
+def cap_req_left_to_right():
+    c = client('cl', A, caps=['multi-prefix'])
+    c.send('CAP REQ :-echo-message echo-message')
+    assert ' ACK ' in c.wait(' CAP ')
+    assert 'echo-message' in cap_list(c), 'last instruction should win (enable)'
+    c.send('CAP REQ :echo-message -echo-message')
+    assert ' ACK ' in c.wait(' CAP ')
+    assert 'echo-message' not in cap_list(c), 'last instruction should win (disable)'
+
+@test
+def cap_req_case_sensitive():
+    c = client('cc', A, caps=[])
+    c.send('CAP REQ :MULTI-PREFIX')
+    l = c.wait(' CAP ')
+    assert ' NAK ' in l, l
+    assert 'multi-prefix' not in cap_list(c)
+
+@test
+def cap_invalid_subcommand_echoes_original():
+    c = client('ci', A, caps=[])
+    c.send('CAP FooBar')
+    l = c.wait(' 410 ')
+    assert ' FooBar ' in l, l
+
+@test
+def cap_ls_stores_highest_version():
+    s = raw()
+    s.sendall(b'CAP LS 301\r\n')
+    raw_read(s, 0.6)
+    s.sendall(b'CAP LS 302\r\nCAP LIST\r\n')
+    lines = raw_read(s, 0.8)
+    lst = find(lines, lambda l: ' LIST ' in l)
+    assert lst and 'cap-notify' in lst[0], f'302 not stored: {lines}'
+
+@test
+def cap_after_registration_no_suspend():
+    c = client('cs', A, caps=[])
+    c.send('CAP LS 302')
+    c.wait(' LS ')
+    # the connection must keep working without CAP END
+    assert alive(c)
+
+@test
+def cap_new_del_use_nick_and_reach_negotiating_clients():
+    w = client('cw', A, caps=['setname'])         # CAP LS 302 => cap-notify
+    o = client('co', A, caps=[])
+    o.send('OPER admin test')
+    o.wait(' 381 ')
+    # a client still negotiating (no CAP END)
+    s = raw()
+    s.sendall(b'CAP LS 302\r\nNICK neg' + str(next(_n)).encode() + b'\r\nUSER u 0 * :r\r\n')
+    raw_read(s, 0.8)
+    try:
+        o.send('MODUNLOAD Setname')
+        lw = drain(w, t=1.5)[0]
+        dels = find(lw, lambda l: ' DEL ' in l)
+        assert dels, f'no CAP DEL: {lw}'
+        assert params_of(dels[0])[0] == w.nick, f'CAP DEL target should be nick: {dels[0]}'
+        assert 'setname' not in cap_list(w), 'setname still enabled after DEL'
+        neg = raw_read(s, 0.5)
+        assert find(neg, lambda l: ' DEL ' in l and 'setname' in l), f'negotiating client got no DEL: {neg}'
+    finally:
+        o.send('MODLOAD Setname')
+    lw = drain(w, t=1.5)[0]
+    new = find(lw, lambda l: ' NEW ' in l)
+    assert new and params_of(new[0])[0] == w.nick and 'setname' in new[0], f'CAP NEW: {lw}'
+    neg = raw_read(s, 0.5)
+    assert find(neg, lambda l: ' NEW ' in l and 'setname' in l), f'negotiating client got no NEW: {neg}'
+
+# --- MONITOR ---
+
+@test
+def monitor_isupport_and_duplicates():
+    c = client('ma', A, caps=[])
+    c.send('VERSION')
+    lines = c.read(1)
+    assert find(lines, lambda l: ' 005 ' in l and 'MONITOR' in l), 'MONITOR token missing'
+    t = nick('mt')
+    c.send(f'MONITOR + {t},{t}')
+    c.read(0.5)
+    c.send('MONITOR L')
+    lst = find(c.read(0.8), lambda l: ' 732 ' in l)
+    assert lst and lst[0].split(' :', 1)[1].lower().split(',').count(t.lower()) == 1, lst
+
+@test
+def monitor_quit_is_offline_and_remove_is_per_user():
+    tn = nick('mq')
+    w1 = client('mw', A, caps=[])
+    w2 = client('mw', A, caps=[])
+    w3 = client('mw', B, caps=[])
+    for w in (w1, w2, w3):
+        w.send(f'MONITOR + {tn}')
+    drain(w1, w2, w3)
+    t = C(tn, A)
+    l1, l2, l3 = drain(w1, w2, w3, t=1.2)
+    for l in (l1, l2, l3):
+        assert find(l, lambda x: ' 730 ' in x and tn in x), f'no 730 on signon: {l}'
+    w1.send(f'MONITOR - {tn}')
+    w1.read(0.3)
+    t.send('QUIT :bye')
+    l1, l2, l3 = drain(w1, w2, w3, t=1.2)
+    assert not find(l1, lambda x: ' 73' in x and tn in x), f'removed watcher still notified: {l1}'
+    off = find(l2, lambda x: ' 731 ' in x)
+    assert off and off[0].split(' :', 1)[1] == tn, f'quit should be 731 with nick only: {l2}'
+    assert not find(l2, lambda x: ' 730 ' in x), f'quit sent 730: {l2}'
+    assert find(l3, lambda x: ' 731 ' in x and tn in x), f'remote watcher: {l3}'
+
+@test
+def monitor_clear_stops_notifications():
+    tn = nick('mc')
+    w = client('mx', A, caps=[])
+    w.send(f'MONITOR + {tn}')
+    w.read(0.5)
+    w.send('MONITOR C')
+    w.read(0.3)
+    t = C(tn, A)
+    lw = drain(w, t=1.0)[0]
+    assert not find(lw, lambda x: ' 730 ' in x), f'cleared list still notified: {lw}'
+
+# --- INVITE ---
+
+@test
+def invite_nonexistent_channel():
+    pos = log_size()
+    i = client('ia', A, caps=[])
+    t = client('ib', A, caps=[])
+    ch = '#nochan' + str(next(_n))
+    i.send(f'INVITE {t.nick} {ch}')
+    li, lt = drain(i, t)
+    assert find(li, lambda l: ' 341 ' in l), f'no RPL_INVITING: {li}'
+    assert find(lt, lambda l: cmd_of(l) == 'INVITE' and ch in l), f'target got no INVITE: {lt}'
+    assert 'exception' not in log_since(pos).lower(), 'exception logged'
+
+@test
+def invite_notify_local_members_no_remote_errors():
+    pos = log_size()
+    i = client('ic', A, caps=[])
+    m = client('id', A, caps=['invite-notify'])
+    r = client('ie', B, caps=['invite-notify'])
+    t = client('if', A, caps=[])
+    ch = '#inv' + str(next(_n))
+    join(ch, i, m, r)
+    i.send(f'INVITE {t.nick} {ch}')
+    li, lm, lt = drain(i, m, t)
+    assert find(lt, lambda l: cmd_of(l) == 'INVITE'), lt
+    assert find(lm, lambda l: cmd_of(l) == 'INVITE' and t.nick in l), f'no invite-notify: {lm}'
+    log = log_since(pos)
+    assert 'nonlocal' not in log and 'exception' not in log.lower(), log[-500:]
+
+# --- ECHO ---
+
+@test
+def echo_command_single_copy_same_msgid():
+    a = client('ea', A, caps=ALL)
+    b = client('eb', A, caps=ALL)
+    c = client('ec', A, caps=['message-tags'])     # no echo-message
+    ch = '#echo' + str(next(_n))
+    join(ch, a, b, c)
+    a.send(f'ECHO {ch} :hello')
+    la, lb = drain(a, b)
+    ea = find(la, lambda l: cmd_of(l) == 'PRIVMSG')
+    eb = find(lb, lambda l: cmd_of(l) == 'PRIVMSG')
+    assert len(ea) == 1, f'echo-message client should get one copy: {ea}'
+    assert eb and tags_of(ea[0]).get('msgid') == tags_of(eb[0]).get('msgid'), (ea, eb)
+    c.send(f'ECHO {ch} :again')
+    lc = find(drain(c)[0], lambda l: cmd_of(l) == 'PRIVMSG' and 'again' in l)
+    assert len(lc) == 1, f'ECHO without echo-message: {lc}'
+
+# --- other fixes ---
+
+@test
+def lines_without_a_command_ignored():
+    pos = log_size()
+    a = client('nc', A, caps=ALL)
+    a.send('@a=b')
+    a.send(':x')
+    assert alive(a)
+    log = log_since(pos)
+    assert 'uninitialized' not in log, log[-500:]
+
+@test
+def host_hiding_without_warning():
+    pos = log_size()
+    a = client('hx', A, caps=[])        # +x on connect
+    a.send(f'MODE {a.nick} -x')
+    a.read(1)
+    a.send(f'MODE {a.nick} +x')
+    la = a.read(1)
+    assert find(la, lambda l: ' 396 ' in l), f'no RPL_HOSTHIDDEN: {la}'
+    log = log_since(pos)
+    assert 'Redundant argument' not in log, log[-500:]
+
+@test
+def no_self_notifications_before_welcome():
+    # the host is cloaked during registration (automodes +x). the client is
+    # told with RPL_HOSTHIDDEN after the welcome, not with CHGHOST before it.
+    a = client('hw', A, caps=['chghost', 'account-notify'])
+    welcome = next(i for i, l in enumerate(a.log) if ' 001 ' in l)
+    early = [l for l in a.log[:welcome] if cmd_of(l) in ('CHGHOST', 'ACCOUNT')]
+    assert not early, f'sent before the welcome: {early}'
+    assert find(a.log[welcome:], lambda l: ' 396 ' in l), \
+        f'no RPL_HOSTHIDDEN after the welcome: {a.log}'
+
+@test
+def channel_name_with_at_sign():
+    a = client('ca', A, caps=[])
+    b = client('cb', B, caps=[])
+    ch = f'#at@chan{next(_n)}'
+    join(ch, a, b)
+    b.send(f'PRIVMSG {ch} :across')
+    la = drain(a)[0]
+    assert find(la, lambda l: cmd_of(l) == 'PRIVMSG' and 'across' in l), \
+        f'message to a channel with @ not relayed: {la}'
+
+# --- server links, with a fake JELP server ---
+
+@test
+def utf8only_server_handshake_not_checked():
+    f = Fake(b'caf\xe9 server')
+    try:
+        assert f.ready, f'link with a non-UTF-8 description refused: {f.log}'
+        assert not find(f.log, lambda l: 'INVALID_UTF8' in l), f.log
+    finally:
+        f.close()
+
+@test
+def utf8only_invalid_utf8_from_servers():
+    # it never reaches clients, but it is relayed to other servers unchanged,
+    # so two channels whose names differ in invalid bytes stay apart
+    a = client('uv', A, caps=ALL)
+    b = client('uw', B, caps=[])
+    n = next(_n)
+    f = Fake()
+    try:
+        uid = f.uid(a.nick)
+        now = int(time.time())
+        f.send(f':9 BURST {now}',
+               f':9 UID 9aa {now} + fakeone u fake.host fake.host 127.0.0.9 :Fake One',
+               f':9 UID 9ab {now} + faketwo u fake.host fake.host 127.0.0.9 :Fake Two',
+               b':9aa JOIN #caf\xe9%d %d' % (n, now),
+               b':9ab JOIN #caf\xe8%d %d' % (n, now),
+               f':9 ENDBURST {now}',
+               b'@+example=\xff\xfe :9aa PRIVMSG %s :bad \xe9 text' % uid.encode())
+        la = drain(a)[0]
+        p = find(la, lambda l: cmd_of(l) == 'PRIVMSG')
+        assert p and valid_utf8(p[0]), f'invalid UTF-8 sent to a client: {p}'
+        assert p[0].endswith('bad � text'), p
+        assert '+example' not in tags_of(p[0]), f'tag with an invalid value kept: {p}'
+        for c in (a, b):
+            c.send('LIST')
+            chans = find(c.read(1.5), lambda l: ' 322 ' in l and f'#caf�{n} ' in l)
+            assert len(chans) == 2 and all(map(valid_utf8, chans)), \
+                f'{c.nick}: channels merged or not valid UTF-8: {chans}'
+    finally:
+        f.close()
+
+@test
+def labeled_response_leaves_out_earlier_batches():
+    # the end of a batch which started before a labeled command isn't put in
+    # the labeled-response batch
+    op = client('lo', A, caps=ALL)
+    op.send('OPER admin test')
+    ch = f'#lo{next(_n)}'
+    join(ch, op)
+    f = Fake()
+    try:
+        now = int(time.time())
+        f.send(f':9 BURST {now}',       # no ENDBURST, so the netjoin stays open
+               f':9 UID 9ac {now} + fakejoin u fake.host fake.host 127.0.0.9 :Fake',
+               f':9ac JOIN {ch} {now}')
+        lo = drain(op)[0]
+        start = find(lo, lambda l: cmd_of(l) == 'BATCH' and 'netjoin' in l)
+        assert start, f'no netjoin batch: {lo}'
+        ref = re.search(r'BATCH \+(\S+)', start[0]).group(1)
+        op.send('@label=sq SQUIT fake.test :bye')
+        lo = drain(op)[0]
+        end = find(lo, lambda l: cmd_of(l) == 'BATCH' and f'-{ref}' in l)
+        assert end and 'batch' not in tags_of(end[0]), \
+            f'netjoin end in the labeled batch: {lo}'
+    finally:
+        f.close()
+
+@test
+def sasl_reauthentication_sends_account():
+    u = client('sa', A, caps=ALL)
+    m = client('sm', A, caps=ALL)
+    ch = f'#sa{next(_n)}'
+    join(ch, u, m)
+    f = Fake()
+    try:
+        uid = f.uid(u.nick)
+        f.send(f':9 SASLSET a.test {uid} * * * newacct')
+        lu, lm = drain(u, m)
+        assert find(lm, lambda l: cmd_of(l) == 'ACCOUNT' and params_of(l) == ['newacct']), \
+            f'member not told about the login: {lm}'
+        assert find(lu, lambda l: cmd_of(l) == 'ACCOUNT'), f'user not told: {lu}'
+        assert find(lu, lambda l: ' 900 ' in l), f'no RPL_LOGGEDIN: {lu}'
+        f.send(f':9 SASLSET a.test {uid} * * * *')
+        lm = drain(m)[0]
+        assert find(lm, lambda l: cmd_of(l) == 'ACCOUNT' and params_of(l) == ['*']), \
+            f'member not told about the logout: {lm}'
+    finally:
+        f.close()
+
+@test
+def forced_user_info_relayed():
+    b = client('fu', B, caps=[])
+    f = Fake()
+    try:
+        now = int(time.time())
+        f.send(f':9 BURST {now}',
+               f':9 UID 9ad {now} + fakehost u old.host old.host 127.0.0.9 :Fake',
+               f':9 ENDBURST {now}',
+               '@host=new.host :9 FUSERINFO 9ad')
+        time.sleep(1)
+        b.send('WHOIS fakehost')
+        w = b.read(1.5)
+        assert find(w, lambda l: ' 311 ' in l and 'new.host' in l), \
+            f'FUSERINFO not relayed to b.test: {w}'
+    finally:
+        f.close()
+
+@test
+def setname_relayed_to_ts6():
+    # a realname change relayed over JELP reaches TS6 servers
+    b = client('st', B, caps=[])
+    f = Fake6()
+    try:
+        assert f.ready, f'TS6 link failed: {f.log}'
+        b.send('SETNAME :Relayed Name')
+        l = f.wait(lambda l: 'SETNAME' in l)
+        assert l and 'ENCAP * SETNAME :Relayed Name' in l, \
+            f'SETNAME not relayed to TS6: {f.log[-5:]}'
+    finally:
+        f.close()
+
+@test
+def topics_are_bursted():
+    a = client('tb', A, caps=[])
+    ch = f'#tb{next(_n)}'
+    join(ch, a)
+    a.send(f'TOPIC {ch} :burst me')
+    drain(a)
+    f = Fake()
+    try:
+        f.read(2)
+        assert find(f.log, lambda l: cmd_of(l) == 'TOPICBURST' and ch in l
+                    and l.endswith(':burst me')), \
+            f'no TOPICBURST: {[l for l in f.log if ch in l]}'
+    finally:
+        f.close()
+
+print()
+fails = [r for r in results if not r[1]]
+print(f"{len(results) - len(fails)}/{len(results)} passed")
+sys.exit(1 if fails else 0)
