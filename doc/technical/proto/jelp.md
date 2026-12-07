@@ -13,6 +13,7 @@ pseudoservers.
 * [Format](#format)
   * [Line delimiters](#line-delimiters)
   * [Entity identifiers](#entity-identifiers)
+  * [Channel names](#channel-names)
   * [Message tags](#message-tags)
 * [Propagation](#propagation)
 * [Connection setup](#connection-setup)
@@ -70,6 +71,16 @@ User and server identifiers in JELP are of arbitrary length but limited to
 16 bytes. Servers SHOULD NOT use the prefix on UIDs to determine which server a
 user belongs to. Servers MAY reuse UIDs that are no longer active should the 16
 byte limit be exhausted.
+
+### Channel names
+
+Channel names never contain whitespace, commas (`,`), BEL (`0x07`) or NUL
+(`0x00`). Parameters are separated by whitespace, so a name containing it would
+be read as a different channel by the receiving server.
+
+A server MUST NOT create a channel with such a name. It SHOULD ignore a command
+which would create one or pass it on, such as [`SJOIN`](#sjoin),
+[`JOIN`](#join), [`FJOIN`](#fjoin) or [`INVITE`](#invite).
 
 ### Message tags
 

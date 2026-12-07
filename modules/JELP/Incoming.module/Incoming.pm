@@ -464,6 +464,10 @@ sub _join {
     # user *       ts
     # :uid JOIN  channel time
     my ($server, $msg, $user, $ch_name, $time) = @_;
+
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     my ($channel, $new) = $pool->lookup_or_create_channel($ch_name, $time);
 
     # take lower time if necessary.
@@ -675,6 +679,9 @@ sub sjoin {
     my $nicklist = pop;
     my ($server, $msg, $source_serv, $ch_name, $ts,
         $mode_str_modes, @mode_params) = @_;
+
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
 
     # UPDATE CHANNEL TIME
     #=================================
@@ -977,6 +984,9 @@ sub invite {
     # :uid INVITE target ch_name
     my ($server, $msg, $user, $t_user, $ch_name) = @_;
 
+    # the channel does not have to exist, but the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     # local user.
     if ($t_user->is_local) {
         $t_user->fire(get_invited => $user, $ch_name);
@@ -1078,6 +1088,9 @@ sub fnick {
 # force join
 sub fjoin {
     my ($server, $msg, $source_serv, $user, $ch_name, $ch_time) = @_;
+
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
 
     # not my user
     if (!$user->is_local) {
