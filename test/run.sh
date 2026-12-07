@@ -94,6 +94,7 @@ setup() {
     Channel::Secret
     Channel::OpModerate
     Channel::Fantasy
+    Channel::NoColor
     Ban::Kline
     Ban::Resv
     Monitor

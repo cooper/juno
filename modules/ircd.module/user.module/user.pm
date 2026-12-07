@@ -799,7 +799,7 @@ sub do_privmsgnotice {
     $command   = uc $command;
     my $lc_cmd = lc $command;
     my $is_tagmsg = $command eq 'TAGMSG';
-    my $remote_message = $message = $is_tagmsg ? '' : $message;
+    $message = '' if $is_tagmsg;
 
     # it's a user. fire the can_* events.
     if ($source_user && !$opts{force}) {
@@ -885,10 +885,11 @@ sub do_privmsgnotice {
     }
 
     # the user is remote. check if dont_forward is true.
+    # the text is sent as the can_* events left it.
     elsif (!$opts{dont_forward}) {
         $user->forward(privmsgnotice =>
             $command, $source, $user,
-            $remote_message, %opts
+            $message, %opts
         );
     }
 

@@ -1058,7 +1058,8 @@ Fired on a local user who is attempting to send a message.
 
 The target may be a user or channel. This event allows modules to prevent a user
 from sending a message by stopping the event. Modules can also modify the
-message text before it is delivered to its target.
+message text before it is delivered to its target. The modified text is also
+what is sent to other servers, which do not fire this event again.
 
 If your callback adds a message restriction, call `$event->stop($reason)` with a
 human-readable reason as to why the message was blocked. This may be used for

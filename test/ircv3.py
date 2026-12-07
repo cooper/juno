@@ -1832,6 +1832,81 @@ def grant_refused_for_ts6_user():
     finally:
         f6.close()
 
+# --- channel modes ---
+
+COLORED = '\x0304,01red\x03 \x02bold\x02 \x0fplain'     # +c leaves 'red bold plain'
+
+def msgid_time(line):
+    t = tags_of(line)
+    return t.get('msgid'), t.get('time')
+
+@test
+def nocolor_strips_for_remote_members():
+    # the sender's server strips the colors (+c), and other servers deliver
+    # the text as it was stripped. every copy has the same msgid and time.
+    a = client('na', A, caps=ALL)
+    m = client('nm', A, caps=[])
+    b = client('nb', B, caps=ALL)
+    ch = f'#nc{next(_n)}'
+    join(ch, a)
+    join(ch, m, b)
+    a.send(f'MODE {ch} +c')
+    b.wait(f'MODE {ch} +c')
+    for cmd, frm, to in (('PRIVMSG', a, b), ('PRIVMSG', b, a),
+                         ('NOTICE', a, b)):
+        frm.send(f'{cmd} {ch} :{COLORED}')
+        got = {c: c.wait(f' {cmd} {ch} :') for c in (a, m, b)}
+        for c, l in got.items():
+            assert params_of(l)[1] == 'red bold plain', \
+                f'{cmd} from {frm.nick}: {c.nick} got {l!r}'
+        echo, copy = got[frm], got[to]
+        assert msgid_time(echo)[0] and msgid_time(echo) == msgid_time(copy), \
+            (echo, copy)
+
+@test
+def nocolor_strips_for_ts6_servers():
+    # TS6 servers get the stripped text too
+    a = client('nt', A, caps=[])
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        ch = f'#nt{next(_n)}'
+        join(ch, a)
+        a.send(f'MODE {ch} +c')
+        l = f6.wait(lambda l: cmd_of(l) == 'TMODE' and params_of(l)[1:] == [ch, '+c'])
+        assert l, f'no TMODE +c: {f6.log[-5:]}'
+
+        # a member on fake6.test. it joins with the channel's TS, so a.test
+        # keeps its modes.
+        n, now = nick('ncts'), int(time.time())
+        f6.send(f':9ZZ EUID {n} 1 {now} +i u fake.host 127.0.0.9 9ZZNOC001 * * :Fake',
+                f':9ZZ SJOIN {params_of(l)[0]} {ch} + :9ZZNOC001')
+        a.wait(f'{n}!u@fake.host JOIN {ch}')
+        a.send(f'PRIVMSG {ch} :{COLORED}')
+        l = f6.wait(lambda l: cmd_of(l) == 'PRIVMSG' and params_of(l)[0] == ch)
+        assert l and params_of(l)[1] == 'red bold plain', f'fake6.test got {l!r}'
+    finally:
+        f6.close()
+
+@test
+def opmoderated_relayed_to_remote_ops():
+    # a message blocked by +m in a +z channel reaches the ops on other servers,
+    # with the msgid and time of the sender's copy, and no one else
+    o = client('zo', B, caps=ALL)
+    u = client('zu', A, caps=ALL)
+    r = client('zr', B, caps=[])
+    ch = f'#z{next(_n)}'
+    join(ch, o)
+    join(ch, u, r)
+    o.send(f'MODE {ch} +mz')
+    u.wait(f'MODE {ch} +mz')
+    u.send(f'PRIVMSG {ch} :held')
+    echo, copy = u.wait(f' PRIVMSG {ch} :held'), o.wait(f' PRIVMSG {ch} :held')
+    assert msgid_time(echo)[0] and msgid_time(echo) == msgid_time(copy), \
+        (echo, copy)
+    lr = r.read(0.5)
+    assert not find(lr, lambda l: 'held' in l), f'sent to a non-op: {lr}'
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
