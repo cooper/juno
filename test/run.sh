@@ -101,6 +101,7 @@ setup() {
     Utf8Only
     Modules
     Cloak
+    Grant
 [ file ]
     motd = 'etc/ircd.motd.example'
     log  = 'var/log/ircd.log'

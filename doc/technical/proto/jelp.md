@@ -925,7 +925,7 @@ Forces an oper privilege change.
 * __UID__ - user whose privileges will be changed (determines propagation)
 * __flag__ - any number of [oper flags](../../oper_flags.md) may be added or
   removed in a single message, each as a separate parameter. those being removed
-  are prefixed by `-`; those being added have
+  are prefixed by `-`; those being added have no prefix
   
 Update the flags and acknowledge the change by broadcasting an
 [`OPER`](#oper) message to all servers including the one which issued `FOPER`.

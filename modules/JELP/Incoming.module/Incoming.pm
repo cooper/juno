@@ -490,13 +490,12 @@ sub oper {
     # :uid OPER  flag flag flag
     my ($server, $msg, $user, @flags) = @_;
 
-    # split into add and remove
+    # split into add and remove.
+    # @flags is forwarded as it is, so it keeps the '-' prefixes.
     my (@add, @remove);
     foreach my $flag (@flags) {
-        my $first = \substr($flag, 0, 1);
-        if ($$first eq '-') {
-            $$first = '';
-            push @remove, $flag;
+        if (substr($flag, 0, 1) eq '-') {
+            push @remove, substr($flag, 1);
             next;
         }
         push @add, $flag;
@@ -1181,7 +1180,6 @@ sub foper {
     # split into add and remove
     my (@add, @remove);
     foreach my $flag (@flags) {
-        my $first = \substr($flag, 0, 1);
         if (substr($flag, 0, 1) eq '-') {
             push @remove, substr($flag, 1);
             next;
@@ -1192,10 +1190,10 @@ sub foper {
     # commit changes locally
     @add = $user->add_flags(@add);
     @remove = $user->remove_flags(@remove);
-    $user->update_flags;
 
-    # nothing changed. stop here; do not propagate.
+    # nothing changed. stop here; do not notify or propagate.
     return if !@add && !@remove;
+    $user->update_flags;
 
     # === Forward ===
     # forward this as OPER, plus to the source server

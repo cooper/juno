@@ -180,9 +180,11 @@ sub update_flags {
             $user->numeric('RPL_YOUREOPER');
         }
 
-        # revoke the user of IRCop
+        # revoke the user of IRCop. with no flags left, there is nothing
+        # more to tell them; server notices only go to IRCops.
         elsif ($is_ircop && !@$their_flags) {
             $user->do_mode_string("-$mode", 1);
+            return;
         }
 
         # notify flags and notices
