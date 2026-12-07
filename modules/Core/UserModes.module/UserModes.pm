@@ -60,6 +60,9 @@ sub umode_ircop {
     $user->clear_flags;
     delete $user->{oper};
 
+    # server notices only go to IRCops. OPER chooses them again.
+    delete $user->{notice_flags};
+
     return 1;
 }
 

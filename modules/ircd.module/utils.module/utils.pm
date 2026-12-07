@@ -131,11 +131,27 @@ sub validchan {
         return if $::pool && $::pool->chan_resv($name);
     }
 
-    # too long or wrong prefix
+    # too long, wrong prefix, or invalid characters
     return if length $name > conf('limit', 'channelname');
     return unless substr($name, 0, 1) eq '#';
+    return unless validchan_chars($name);
 
     return 1;
+}
+
+# check if a channel name has none of the characters which are never allowed
+# in channel names. RFC 2812 forbids NUL, BEL, CR, LF, space and comma. tab,
+# vertical tab and form feed are forbidden too: the message parser splits
+# parameters on any whitespace, so another juno server would read a name with
+# one of them as a different channel.
+#
+# unlike validchan(), this checks only the characters, not the prefix or the
+# local limits (RESVs and length), so it is also used for channel names from
+# other servers.
+#
+sub validchan_chars {
+    my $name = shift;
+    return length $name && $name !~ m/[\x00\x07\r\n ,\t\x0B\f]/;
 }
 
 sub irc_lc {

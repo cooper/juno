@@ -314,6 +314,13 @@ class Fake6(Fake):
         source = ping[1:].split(' ')[0] if ping.startswith(':') else None
         s.send(f':9ZZ PONG fake6.test :{source or params_of(ping)[0]}')
 
+    # the TS6 UID a.test gave a user, from its burst or a later EUID
+    def uid(s, nick):
+        euid = lambda l: cmd_of(l) == 'EUID' and params_of(l)[0] == nick
+        l = (find(s.log, euid) or [s.wait(euid)])[0]
+        assert l, f'no EUID for {nick}'
+        return params_of(l)[7]
+
 CAPS = ls_caps()
 
 @test
@@ -1197,6 +1204,708 @@ def topics_are_bursted():
             f'no TOPICBURST: {[l for l in f.log if ch in l]}'
     finally:
         f.close()
+
+# --- channel names ---
+
+# the RPL_LIST lines a client gets
+def list_lines(c):
+    pos = len(c.log)
+    c.send('LIST')
+    c.wait(' 323 ')
+    return [l for l in c.log[pos:] if cmd_of(l) == '322']
+
+# true if a client sees a channel with exactly this name in LIST
+def listed(c, name):
+    line = re.compile(re.escape(f' 322 {c.nick} {name} ') + r'\d+ :')
+    return any(line.search(l) for l in list_lines(c))
+
+# a channel's modes, TS and members, as a member sees them
+def chan_state(c, ch):
+    pos = len(c.log)
+    c.send(f'MODE {ch}')
+    c.send(f'NAMES {ch}')
+    c.wait(' 366 ')
+    lines = c.log[pos:]
+    num = lambda n: [params_of(l)[1:] for l in lines if cmd_of(l) == n]
+    return (num('324'), num('329'),
+            sorted(m for p in num('353') for m in p[-1].split()))
+
+# a user on a.test joins the name of a channel on b.test followed by a
+# separator and '1'. b.test read the SJOIN for that as the channel itself with
+# TS 1, and reset it.
+def takeover_attempt(sep):
+    op = client('to', B, caps=[])
+    mem = client('tm', A, caps=[])
+    atk = client('ta', A, caps=[])
+    ch = f'#to{next(_n)}'
+    join(ch, op)
+    op.send(f'MODE {ch} +ik sekrit')
+    op.send(f'INVITE {mem.nick} {ch}')
+    mem.wait(' INVITE ')
+    mem.send(f'JOIN {ch} sekrit')
+    mem.wait(' 366 ')
+    op.wait(f':{mem.nick}!')
+    before = chan_state(op, ch), chan_state(mem, ch)
+    assert mem.nick in before[0][2], f'{mem.nick} not in {ch}: {before[0]}'
+    name = f'{ch}{sep}1'
+    atk.send(f'JOIN :{name}')
+    la = drain(atk, op, mem, t=1.2)[0]
+    after = chan_state(op, ch), chan_state(mem, ch)
+    assert after[0] == before[0], \
+        f'{ch} changed on b.test: {before[0]} -> {after[0]}'
+    assert after[1] == before[1], \
+        f'{ch} changed on a.test: {before[1]} -> {after[1]}'
+    assert find(la, lambda l: cmd_of(l) == '403' and f' {name} :' in l), \
+        f'no ERR_NOSUCHCHANNEL: {la}'
+    assert not find(la, lambda l: cmd_of(l) == 'JOIN'), f'joined: {la}'
+    for c in (atk, op):
+        assert not listed(c, name), f'{name!r} exists for {c.nick}'
+
+@test
+def space_in_channel_name_cannot_take_over():
+    takeover_attempt(' ')
+
+@test
+def tab_in_channel_name_cannot_take_over():
+    # the message parser splits on any whitespace, not just spaces
+    takeover_attempt('\t')
+
+@test
+def channel_names_with_bad_characters_rejected():
+    # BEL and whitespace are refused, and a comma still separates names. NUL
+    # and CR are dropped from lines, and LF ends them, so they can't get into
+    # a name either. other control characters, like bold and colours, are
+    # allowed, as in charybdis.
+    a = client('bc', A, caps=[])
+    b = client('bd', B, caps=[])
+    n = next(_n)
+    bad = [f'#bc{n}{c}x' for c in '\x07 \t\x0b\x0c']
+    ok = f'#ok{n}\x02\x03\x1fx'
+    for name in bad:
+        a.send(f'JOIN :{name}')
+    a.send(f'JOIN :#nul{n}\x00x')
+    a.send(f'JOIN :#cr{n}\rx')
+    a.send(f'JOIN #ca{n},#cb{n}')
+    a.send(f'JOIN {ok}')
+    la = drain(a)[0]
+    for name in bad:
+        assert find(la, lambda l: cmd_of(l) == '403' and f' {name} :' in l), \
+            f'no ERR_NOSUCHCHANNEL for {name!r}: {la}'
+    joins = [params_of(l)[0] for l in la if cmd_of(l) == 'JOIN']
+    assert joins == [f'#nul{n}x', f'#cr{n}x', f'#ca{n}', f'#cb{n}', ok], \
+        f'joined {joins}'
+    for c in (a, b):
+        lines = list_lines(c)
+        made = find(lines, lambda l: f'#bc{n}' in l or '\x00' in l or '\r' in l)
+        assert not made, f'created for {c.nick}: {made}'
+        assert find(lines, lambda l: f' {ok} ' in l), \
+            f'{ok!r} not listed for {c.nick}: {lines}'
+
+@test
+def invite_with_space_in_channel_name_rejected():
+    # 'INVITE nick :#chan 1' reached b.test as an invitation to #chan, which
+    # let the target into it although it was invite-only
+    op = client('vo', B, caps=[])
+    t = client('vt', B, caps=[])
+    i = client('vi', A, caps=[])
+    ch = f'#vi{next(_n)}'
+    join(ch, op)
+    op.send(f'MODE {ch} +i')
+    op.wait(' MODE ')
+    i.send(f'INVITE {t.nick} :{ch} 1')
+    li, lt = drain(i, t)
+    assert not find(lt, lambda l: cmd_of(l) == 'INVITE'), f'invited: {lt}'
+    assert find(li, lambda l: cmd_of(l) == '403' and f' {ch} 1 :' in l), \
+        f'no ERR_NOSUCHCHANNEL: {li}'
+    t.send(f'JOIN {ch}')
+    lt = drain(t)[0]
+    assert not find(lt, lambda l: cmd_of(l) == 'JOIN'), \
+        f'{t.nick} joined invite-only {ch}: {lt}'
+
+@test
+def bad_channel_names_from_jelp_ignored():
+    # names from servers get the same character check (but not the local
+    # limits). a message with a bad one is ignored with a warning, and the
+    # link stays up. FJOIN and INVITE for a user on b.test aren't passed on.
+    a = client('jn', A, caps=[])
+    b = client('jo', B, caps=[])
+    n = next(_n)
+    f = Fake()
+    try:
+        uid, buid = f.uid(a.nick), f.uid(b.nick)
+        now = int(time.time())
+        f.send(f':9 BURST {now}',
+               f':9 UID 9ba {now} + {nick("jbad")} u fake.host fake.host '
+               '127.0.0.9 :Fake',
+               f':9 ENDBURST {now}')
+        long_name = f'#jl{n}' + 'x' * 60    # over our length limit
+        pos = log_size()
+        f.send(f':9 SJOIN #js{n}\x07x {now} + :9ba',
+               f':9 SJOIN #js{n},x {now} + :9ba',
+               f':9ba JOIN #jj{n}\x07x {now}',
+               f':9 FJOIN {uid} :#jf{n} 1',
+               f':9 FJOIN {buid} #jf{n}\x07x',
+               f':9ba INVITE {uid} :#ji{n} 1',
+               f':9ba INVITE {buid} :#ji{n} 1',
+               f':9 SJOIN {long_name} {now} +nt :9ba',
+               f':9 SJOIN #jg{n} {now} +nt :9ba')   # a good one
+        la, lb = drain(a, b)
+        for c in (a, b):
+            lines = list_lines(c)
+            made = find(lines, lambda l: any(f'#j{k}{n}' in l for k in 'sjfi'))
+            assert not made, f'created for {c.nick}: {made}'
+            assert find(lines, lambda l: f' {long_name} ' in l), \
+                f'{c.nick}: a name over our length limit was refused'
+            assert find(lines, lambda l: f' #jg{n} ' in l), \
+                f'{c.nick}: the good SJOIN after the bad ones was lost'
+        for c, lc in ((a, la), (b, lb)):
+            assert not find(lc, lambda l: cmd_of(l) in ('JOIN', 'INVITE')), \
+                f'{c.nick} was joined or invited: {lc}'
+        f.read(0.5)
+        assert '<closed>' not in f.log, 'link dropped'
+        log = log_since(pos)
+        for cmd, want in (('SJOIN', 2), ('JOIN', 1), ('FJOIN', 2), ('INVITE', 2)):
+            got = log.count(f'fake.test (9) sent {cmd} with invalid channel name')
+            assert got == want, f'{got} warnings for {cmd}: {log[-1500:]}'
+    finally:
+        f.close()
+
+@test
+def bad_channel_names_from_ts6_ignored():
+    # the same over TS6, where JOIN can have the name last
+    a = client('tn', A, caps=[])
+    b = client('tp', B, caps=[])
+    n = next(_n)
+    f = Fake6()
+    try:
+        assert f.ready, f'TS6 link failed: {f.log}'
+        now = int(time.time())
+        f.send(f':9ZZ EUID {nick("tbad")} 1 {now} +i u fake.host 127.0.0.9 '
+               '9ZZBCN001 * * :Bad')
+        pos = log_size()
+        f.send(f':9ZZ SJOIN {now} #ts{n}\x07x + :@9ZZBCN001',
+               f':9ZZ SJOIN {now} #ts{n},x + :9ZZBCN001',
+               f':9ZZBCN001 JOIN {now} :#tj{n} 1',
+               f':9ZZ SJOIN {now} #tg{n} +nt :9ZZBCN001')   # a good one
+        drain(a)
+        for c in (a, b):
+            lines = list_lines(c)
+            made = find(lines, lambda l: f'#ts{n}' in l or f'#tj{n}' in l)
+            assert not made, f'created for {c.nick}: {made}'
+            assert find(lines, lambda l: f' #tg{n} ' in l), \
+                f'{c.nick}: the good SJOIN after the bad ones was lost'
+        f.read(0.5)
+        assert '<closed>' not in f.log, 'link dropped'
+        log = log_since(pos)
+        for cmd, want in (('SJOIN', 2), ('JOIN', 1)):
+            got = len(re.findall(r'fake6\.test \(\d+\) sent '
+                                 f'{cmd} with invalid channel name', log))
+            assert got == want, f'{got} warnings for {cmd}: {log[-1500:]}'
+    finally:
+        f.close()
+
+# --- user mode changes past the first link ---
+
+# the UMODE messages fake.test got for a user
+def umodes_of(f, uid):
+    return find(f.log, lambda l: cmd_of(l) == 'UMODE'
+                and l.startswith(f':{uid} '))
+
+@test
+def umode_relayed_past_first_link():
+    # a b.test user's mode change reaches fake.test, behind a.test
+    b = client('uj', B, caps=[])
+    f = Fake()
+    try:
+        uid = f.uid(b.nick)
+        b.send(f'MODE {b.nick} +w')
+        l = f.wait(lambda l: cmd_of(l) == 'UMODE' and l.startswith(f':{uid} '))
+        assert l and params_of(l) == ['+w'], f'UMODE relayed as {l!r}'
+    finally:
+        f.close()
+
+@test
+def oper_mode_relayed_to_ts6_past_first_link():
+    # services linked to a.test see that a b.test user is an oper
+    b = client('uo', B, caps=[])
+    f = Fake6()
+    try:
+        assert f.ready, f'TS6 link failed: {f.log}'
+        uid = f.uid(b.nick)
+        b.send('OPER admin test')
+        b.wait(' 381 ')
+        l = f.wait(lambda l: cmd_of(l) == 'MODE' and l.startswith(f':{uid} '))
+        assert l and params_of(l) == [uid, '+o'], f'MODE relayed as {l!r}'
+    finally:
+        f.close()
+
+@test
+def umode_from_fake_server_reaches_b():
+    # a fake.test user's mode change reaches b.test, two links away
+    b = client('ub', B, caps=[])
+    f = Fake()
+    try:
+        uid = f.uid(b.nick)
+        n = nick('fakebot')
+        now = int(time.time())
+        f.send(f':9 BURST {now}',
+               ':9 AUM bot:B',
+               f':9 UID 9ub {now} + {n} u fake.host fake.host 127.0.0.9 :Fake',
+               f':9 ENDBURST {now}',
+               ':9ub UMODE +B',
+               f':9ub PRIVMSG {uid} :after the mode')
+        b.wait('after the mode')        # b.test has handled the UMODE
+        b.send(f'WHOIS {n}')
+        w = b.read(1.5)
+        assert find(w, lambda l: ' 335 ' in l), f'+B not relayed to b.test: {w}'
+    finally:
+        f.close()
+
+@test
+def forced_umode_acknowledged_past_first_link():
+    # fake.test forces a mode on a b.test user, and the UMODE b.test
+    # acknowledges it with comes back through a.test
+    b = client('ug', B, caps=[])
+    f = Fake()
+    try:
+        uid = f.uid(b.nick)
+        f.send(f':9 FUMODE {uid} +w')
+        b.wait(f'MODE {b.nick} :+w')
+        l = f.wait(lambda l: cmd_of(l) == 'UMODE' and l.startswith(f':{uid} '))
+        assert l and params_of(l) == ['+w'], f'FUMODE acknowledged as {l!r}'
+    finally:
+        f.close()
+
+@test
+def umode_relayed_to_ts6_in_its_servers_letters():
+    # a.test translates a fake.test user's modes for fake6.test from
+    # fake.test's letters, not its own: o is deaf there, not IRC operator
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        f = Fake()
+        try:
+            n = nick('umdeaf')
+            now = int(time.time())
+            f.send(f':9 BURST {now}',
+                   ':9 AUM deaf:o',
+                   f':9 UID 9ud {now} + {n} u fake.host fake.host 127.0.0.9 :Modes',
+                   f':9 ENDBURST {now}')
+            uid = f6.uid(n)
+            f.send(':9ud UMODE +o')
+            l = f6.wait(lambda l: cmd_of(l) == 'MODE' and l.startswith(f':{uid} '))
+            assert l and params_of(l) == [uid, '+D'], f'MODE relayed as {l!r}'
+        finally:
+            f.close()
+    finally:
+        f6.close()
+
+@test
+def noop_umode_not_relayed():
+    # fake.test gets the +w that follows a +i which changes nothing, and no
+    # UMODE before it. b.test drops the +i itself, so this checks the end
+    # result; noop_umode_from_fake_server_not_relayed checks a.test's guard
+    b = client('un', B, caps=[])        # automodes +ix
+    f = Fake()
+    try:
+        uid = f.uid(b.nick)
+        b.send(f'MODE {b.nick} +i')
+        b.send(f'MODE {b.nick} +w')
+        f.wait(lambda l: l == f':{uid} UMODE +w')
+        um = umodes_of(f, uid)
+        assert um == [f':{uid} UMODE +w'], f'UMODEs for {b.nick}: {um}'
+    finally:
+        f.close()
+
+@test
+def noop_forced_umode_not_relayed():
+    # an FUMODE which changes nothing isn't answered with an empty UMODE
+    a = client('uf', A, caps=[])        # automodes +ix
+    f = Fake()
+    try:
+        uid = f.uid(a.nick)
+        f.send(f':9 FUMODE {uid} +i', f':9 FUMODE {uid} +w')
+        f.wait(lambda l: l == f':{uid} UMODE +w')
+        um = umodes_of(f, uid)
+        assert um == [f':{uid} UMODE +w'], f'UMODEs for {a.nick}: {um}'
+    finally:
+        f.close()
+
+@test
+def noop_ts6_umode_not_relayed():
+    # for a TS6 user, a.test relays what changed, not the mode string it got
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        n = nick('umts')
+        now = int(time.time())
+        f6.send(f':9ZZ EUID {n} 1 {now} +i u fake.host 127.0.0.9 9ZZUMO001 * * :Modes')
+        f = Fake()
+        try:
+            uid = f.uid(n)
+            f6.send(':9ZZUMO001 MODE 9ZZUMO001 +i',
+                    ':9ZZUMO001 MODE 9ZZUMO001 +w')
+            f.wait(lambda l: l == f':{uid} UMODE +w')
+            um = umodes_of(f, uid)
+            assert um == [f':{uid} UMODE +w'], f'UMODEs for {n}: {um}'
+        finally:
+            f.close()
+    finally:
+        f6.close()
+
+@test
+def noop_umode_from_fake_server_not_relayed():
+    # a UMODE from fake.test which changes nothing doesn't reach fake6.test
+    # as MODE uid +
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        f = Fake()
+        try:
+            n = nick('umjelp')
+            now = int(time.time())
+            f.send(f':9 BURST {now}',
+                   ':9 AUM invisible:i wallops:w',
+                   f':9 UID 9un {now} +i {n} u fake.host fake.host 127.0.0.9 :Modes',
+                   f':9 ENDBURST {now}')
+            uid = f6.uid(n)
+            f.send(':9un UMODE +i', ':9un UMODE +w')
+            f6.wait(lambda l: l == f':{uid} MODE {uid} +w')
+            m = find(f6.log, lambda l: cmd_of(l) == 'MODE'
+                     and l.startswith(f':{uid} '))
+            assert m == [f':{uid} MODE {uid} +w'], f'MODEs for {n}: {m}'
+        finally:
+            f.close()
+    finally:
+        f6.close()
+
+# --- oper flags: GRANT, UNGRANT and FOPER ---
+
+# the first line c reads within t seconds that pred accepts, or None
+def wait_for(c, pred, t=5):
+    end = time.time() + t
+    while time.time() < end:
+        for l in c.read(0.3):
+            if pred(l):
+                return l
+    return None
+
+# a client opered with the admin block, which has all flags
+def oper(base, port=A):
+    c = client(base, port, caps=[])
+    c.send('OPER admin test')
+    c.wait('You are now subscribed to')
+    return c
+
+# whether c sees n as an IRC operator in WHOIS
+def whois_oper(c, n):
+    mark = len(c.log)
+    c.send(f'WHOIS {n}')
+    c.wait(' 318 ')
+    return bool(find(c.log[mark:], lambda l: cmd_of(l) == '313'
+                     and params_of(l)[1] == n))
+
+# whether c may use BANS, which needs the list_bans flag
+def can_list_bans(c):
+    c.send('BANS')
+    l = wait_for(c, lambda l: ' 481 ' in l or 'Bans:' in l)
+    assert l, f'{c.nick}: no reply to BANS'
+    return ' 481 ' not in l
+
+# a line telling c that its user modes changed by mode, e.g. '+o'
+def umode(c, mode):
+    return lambda l: cmd_of(l) == 'MODE' and params_of(l) == [c.nick, mode]
+
+@test
+def grant_gives_flags_to_target():
+    op = oper('go')
+    t = client('gt', A, caps=[])
+    w = client('gw', A, caps=[])
+    assert not can_list_bans(t), 'BANS allowed before GRANT'
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'GRANT {t.nick} list_bans')
+    l = wait_for(t, lambda l: 'You now have flags' in l)
+    assert l and l.endswith(':You now have flags: list_bans'), \
+        f'target not given the flags: {t.log[mt:]}'
+    assert find(t.log[mt:], umode(t, '+o')) and \
+        find(t.log[mt:], lambda l: ' 381 ' in l), \
+        f'target not made an IRC operator: {t.log[mt:]}'
+    assert whois_oper(w, t.nick), 'target not an IRC operator in WHOIS'
+    assert can_list_bans(t), 'target can not use BANS after GRANT'
+    assert wait_for(op, lambda l: f'granted flags to {t.nick} ' in l), \
+        f'no grant notice: {op.log[mo:]}'
+    assert can_list_bans(op) and \
+        not find(op.log[mo:], lambda l: 'You now have flags' in l), \
+        f"the oper's own flags changed: {op.log[mo:]}"
+
+    # nothing to add, so nothing is announced
+    mo = len(op.log)
+    op.send(f'GRANT {t.nick} list_bans')
+    l = wait_for(op, lambda l: 'Grant:' in l)
+    assert l and 'already has' in l, f'GRANT of a flag it has: {op.log[mo:]}'
+
+    # other servers read a '-' prefix as a removal, so GRANT refuses it
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'GRANT {t.nick} -list_bans')
+    l = wait_for(op, lambda l: 'Grant:' in l)
+    assert l and 'UNGRANT' in l, f'GRANT of a -flag: {op.log[mo:]}'
+    assert can_list_bans(t) and \
+        not find(t.log[mt:], lambda l: 'You now have flags' in l), \
+        f'target changed by GRANT of a -flag: {t.log[mt:]}'
+
+@test
+def ungrant_takes_flags_from_target():
+    op = oper('uo')
+    t = oper('ut')
+    w = client('uw', A, caps=[])
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'UNGRANT {t.nick} *')
+    assert wait_for(t, umode(t, '-o')), f'target not deopered: {t.log[mt:]}'
+    assert not whois_oper(w, t.nick), 'target still an IRC operator in WHOIS'
+    assert not can_list_bans(t), 'target can still use BANS'
+    assert not find(t.log[mt:], lambda l: 'subscribed to' in l), \
+        f'deopered target told about its server notices: {t.log[mt:]}'
+    assert whois_oper(w, op.nick) and can_list_bans(op), \
+        'the oper lost its own flags'
+    assert not find(op.log[mo:], lambda l: cmd_of(l) == 'MODE'), \
+        f"the oper's own modes changed: {op.log[mo:]}"
+
+    # nothing to remove from a user who never had flags, so nothing is
+    # announced
+    mo = len(op.log)
+    op.send(f'UNGRANT {w.nick} kill')
+    l = wait_for(op, lambda l: 'Grant:' in l or 'Ungrant:' in l)
+    assert l and "doesn't have" in l, \
+        f'UNGRANT of a flag it lacks: {op.log[mo:]}'
+
+    # a later GRANT gives the flags alone, not the server notices it had
+    mt = len(t.log)
+    op.send(f'GRANT {t.nick} list_bans')
+    l = wait_for(t, lambda l: 'You now have flags' in l)
+    assert l and l.endswith(':You now have flags: list_bans'), \
+        f'target not given the flags again: {t.log[mt:]}'
+    assert can_list_bans(t) and \
+        not find(t.log[mt:], lambda l: 'subscribed to' in l), \
+        f'server notices back after GRANT: {t.log[mt:]}'
+
+@test
+def grant_and_ungrant_remote_user():
+    op = oper('ro')
+    t = client('rt', B, caps=[])
+    wa = client('rwa', A, caps=[])
+    wb = client('rwb', B, caps=[])
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'GRANT {t.nick} list_bans')
+    l = wait_for(t, lambda l: 'You now have flags' in l)
+    assert l and l.endswith(':You now have flags: list_bans'), \
+        f'target not given the flags: {t.log[mt:]}'
+    assert find(t.log[mt:], lambda l: ' 381 ' in l), \
+        f'no RPL_YOUREOPER: {t.log[mt:]}'
+    assert wait_for(op, lambda l: f' {t.nick} (' in l
+                    and 'gained flags on b.test: list_bans' in l), \
+        f'a.test not told about the flags: {op.log[mo:]}'
+    for w in (wa, wb):
+        assert whois_oper(w, t.nick), \
+            f'{w.nick}: target not an IRC operator after GRANT'
+    assert can_list_bans(t), 'target can not use BANS after GRANT'
+
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'UNGRANT {t.nick} list_bans')
+    assert wait_for(t, umode(t, '-o')), f'target not deopered: {t.log[mt:]}'
+    assert wait_for(op, lambda l: f' {t.nick} (' in l
+                    and 'is no longer an IRC operator' in l), \
+        f'a.test not told about the removal: {op.log[mo:]}'
+    for w in (wa, wb):
+        assert not whois_oper(w, t.nick), \
+            f'{w.nick}: target still an IRC operator after UNGRANT'
+    assert not can_list_bans(t), 'target can still use BANS after UNGRANT'
+
+@test
+def ungrant_all_from_remote_oper():
+    # UNGRANT * from a.test takes every flag from an oper on b.test
+    op = oper('xo')
+    t = oper('xt', B)
+    w = client('xw', A, caps=[])
+    assert wait_for(op, lambda l: f' {t.nick} (' in l
+                    and 'gained flags on b.test' in l), \
+        f'a.test not told about the oper: {op.log}'
+    mo, mt = len(op.log), len(t.log)
+    op.send(f'UNGRANT {t.nick} *')
+    assert wait_for(t, umode(t, '-o')), f'target not deopered: {t.log[mt:]}'
+    assert wait_for(op, lambda l: f' {t.nick} (' in l
+                    and 'is no longer an IRC operator' in l), \
+        f'a.test not told about the removal: {op.log[mo:]}'
+    assert not whois_oper(w, t.nick), 'target still an IRC operator on a.test'
+    assert not can_list_bans(t), 'target can still use BANS'
+    assert whois_oper(w, op.nick) and can_list_bans(op), \
+        'the oper lost its own flags'
+
+    # a.test knows there is nothing left to remove
+    mo = len(op.log)
+    op.send(f'UNGRANT {t.nick} *')
+    l = wait_for(op, lambda l: 'Grant:' in l or 'Ungrant:' in l)
+    assert l and "doesn't have" in l, f'second UNGRANT *: {op.log[mo:]}'
+
+@test
+def grant_relayed_through_a():
+    # GRANT and UNGRANT on b.test reach servers linked to a.test: the user
+    # mode as well as the flags
+    ob = oper('bo', B)
+    t = client('bt', B, caps=[])
+    f = Fake()
+    try:
+        assert f.ready, f'link failed: {f.log}'
+        uid = f.uid(t.nick)
+        mine = lambda l: strip_tags(l).startswith(f':{uid} ')
+        for cmd, mode, flag in (('GRANT', '+o', 'list_bans'),
+                                ('UNGRANT', '-o', '-list_bans')):
+            mark = len(f.log)
+            ob.send(f'{cmd} {t.nick} list_bans')
+            f.wait(lambda l: mine(l) and cmd_of(l) == 'OPER')
+            got = [strip_tags(l) for l in f.log[mark:] if mine(l)]
+            assert got == [f':{uid} UMODE {mode}', f':{uid} OPER {flag}'], \
+                f'{cmd} relayed as {got}'
+    finally:
+        f.close()
+
+@test
+def foper_removal_relayed():
+    # a flag removed with FOPER is removed on the user's server, and the
+    # OPER it answers with is relayed to other servers as a removal
+    t = oper('ft', B)
+    f = Fake()
+    try:
+        assert f.ready, f'link failed: {f.log}'
+        uid = f.uid(t.nick)
+        f.send(f':9 FOPER {uid} -list_bans')
+        l = wait_for(t, lambda l: 'You now have flags' in l)
+        assert l and 'list_bans' not in l.split('flags: ', 1)[1].split(), \
+            f'flag not removed on b.test: {l}'
+        l = f.wait(lambda l: cmd_of(l) == 'OPER'
+                   and params_of(l) in (['list_bans'], ['-list_bans']))
+        assert l and strip_tags(l) == f':{uid} OPER -list_bans', \
+            f'removal relayed as {l!r}'
+    finally:
+        f.close()
+
+@test
+def foper_without_change_is_quiet():
+    # a FOPER that changes nothing tells no one
+    t = oper('fq', B)
+    f = Fake()
+    try:
+        assert f.ready, f'link failed: {f.log}'
+        uid = f.uid(t.nick)
+        mt, mf = len(t.log), len(f.log)
+        # it has list_bans already. the -kill after it is a change to wait for
+        f.send(f':9 FOPER {uid} list_bans', f':9 FOPER {uid} -kill')
+        l = wait_for(t, lambda l: 'You now have flags' in l
+                     and 'kill' not in l.split('flags: ', 1)[1].split())
+        assert l, f'flag not removed on b.test: {t.log[mt:]}'
+        got = find(t.log[mt:], lambda l: 'You now have flags' in l)
+        assert len(got) == 1, f'told about a FOPER that changed nothing: {got}'
+        l = f.wait(lambda l: cmd_of(l) == 'OPER'
+                   and params_of(l) in (['list_bans'], ['-kill']))
+        assert l and strip_tags(l) == f':{uid} OPER -kill', \
+            f'OPER relayed: {f.log[mf:]}'
+    finally:
+        f.close()
+
+@test
+def grant_refused_for_ts6_user():
+    # TS6 can't carry flags, so GRANT says so instead of announcing a grant
+    # that never happens
+    op = oper('so')
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        n = nick('grantts')
+        now = int(time.time())
+        f6.send(f':9ZZ EUID {n} 1 {now} +i u fake.host 127.0.0.9 9ZZGRT001 '
+                '* * :Grant', ':9ZZ PING fake6.test')
+        assert f6.wait(lambda l: cmd_of(l) == 'PONG'), f'no PONG: {f6.log}'
+        mo = len(op.log)
+        op.send(f'GRANT {n} list_bans')
+        l = wait_for(op, lambda l: 'Grant:' in l)
+        assert l and "Can't" in l and 'fake6.test' in l, \
+            f'GRANT for a TS6 user: {op.log[mo:]}'
+    finally:
+        f6.close()
+
+# --- channel modes ---
+
+COLORED = '\x0304,01red\x03 \x02bold\x02 \x0fplain'     # +c leaves 'red bold plain'
+
+def msgid_time(line):
+    t = tags_of(line)
+    return t.get('msgid'), t.get('time')
+
+@test
+def nocolor_strips_for_remote_members():
+    # the sender's server strips the colors (+c), and other servers deliver
+    # the text as it was stripped. every copy has the same msgid and time.
+    a = client('na', A, caps=ALL)
+    m = client('nm', A, caps=[])
+    b = client('nb', B, caps=ALL)
+    ch = f'#nc{next(_n)}'
+    join(ch, a)
+    join(ch, m, b)
+    a.send(f'MODE {ch} +c')
+    b.wait(f'MODE {ch} +c')
+    for cmd, frm, to in (('PRIVMSG', a, b), ('PRIVMSG', b, a),
+                         ('NOTICE', a, b)):
+        frm.send(f'{cmd} {ch} :{COLORED}')
+        got = {c: c.wait(f' {cmd} {ch} :') for c in (a, m, b)}
+        for c, l in got.items():
+            assert params_of(l)[1] == 'red bold plain', \
+                f'{cmd} from {frm.nick}: {c.nick} got {l!r}'
+        echo, copy = got[frm], got[to]
+        assert msgid_time(echo)[0] and msgid_time(echo) == msgid_time(copy), \
+            (echo, copy)
+
+@test
+def nocolor_strips_for_ts6_servers():
+    # TS6 servers get the stripped text too
+    a = client('nt', A, caps=[])
+    f6 = Fake6()
+    try:
+        assert f6.ready, f'TS6 link failed: {f6.log}'
+        ch = f'#nt{next(_n)}'
+        join(ch, a)
+        a.send(f'MODE {ch} +c')
+        l = f6.wait(lambda l: cmd_of(l) == 'TMODE' and params_of(l)[1:] == [ch, '+c'])
+        assert l, f'no TMODE +c: {f6.log[-5:]}'
+
+        # a member on fake6.test. it joins with the channel's TS, so a.test
+        # keeps its modes.
+        n, now = nick('ncts'), int(time.time())
+        f6.send(f':9ZZ EUID {n} 1 {now} +i u fake.host 127.0.0.9 9ZZNOC001 * * :Fake',
+                f':9ZZ SJOIN {params_of(l)[0]} {ch} + :9ZZNOC001')
+        a.wait(f'{n}!u@fake.host JOIN {ch}')
+        a.send(f'PRIVMSG {ch} :{COLORED}')
+        l = f6.wait(lambda l: cmd_of(l) == 'PRIVMSG' and params_of(l)[0] == ch)
+        assert l and params_of(l)[1] == 'red bold plain', f'fake6.test got {l!r}'
+    finally:
+        f6.close()
+
+@test
+def opmoderated_relayed_to_remote_ops():
+    # a message blocked by +m in a +z channel reaches the ops on other servers,
+    # with the msgid and time of the sender's copy, and no one else
+    o = client('zo', B, caps=ALL)
+    u = client('zu', A, caps=ALL)
+    r = client('zr', B, caps=[])
+    ch = f'#z{next(_n)}'
+    join(ch, o)
+    join(ch, u, r)
+    o.send(f'MODE {ch} +mz')
+    u.wait(f'MODE {ch} +mz')
+    u.send(f'PRIVMSG {ch} :held')
+    echo, copy = u.wait(f' PRIVMSG {ch} :held'), o.wait(f' PRIVMSG {ch} :held')
+    assert msgid_time(echo)[0] and msgid_time(echo) == msgid_time(copy), \
+        (echo, copy)
+    lr = r.read(0.5)
+    assert not find(lr, lambda l: 'held' in l), f'sent to a non-op: {lr}'
 
 print()
 fails = [r for r in results if not r[1]]

@@ -180,9 +180,11 @@ sub update_flags {
             $user->numeric('RPL_YOUREOPER');
         }
 
-        # revoke the user of IRCop
+        # revoke the user of IRCop. with no flags left, there is nothing
+        # more to tell them; server notices only go to IRCops.
         elsif ($is_ircop && !@$their_flags) {
             $user->do_mode_string("-$mode", 1);
+            return;
         }
 
         # notify flags and notices
@@ -797,7 +799,7 @@ sub do_privmsgnotice {
     $command   = uc $command;
     my $lc_cmd = lc $command;
     my $is_tagmsg = $command eq 'TAGMSG';
-    my $remote_message = $message = $is_tagmsg ? '' : $message;
+    $message = '' if $is_tagmsg;
 
     # it's a user. fire the can_* events.
     if ($source_user && !$opts{force}) {
@@ -883,10 +885,11 @@ sub do_privmsgnotice {
     }
 
     # the user is remote. check if dont_forward is true.
+    # the text is sent as the can_* events left it.
     elsif (!$opts{dont_forward}) {
         $user->forward(privmsgnotice =>
             $command, $source, $user,
-            $remote_message, %opts
+            $message, %opts
         );
     }
 
@@ -1282,7 +1285,9 @@ sub _do_mode_string {
     # handle it, regardless if local or remote.
     my $result = $user->handle_mode_string($mode_str, $force) or return;
 
-    return if !$user->is_local;                 # remote not allowed
+    # remote user. we don't tell him or other servers; the server command
+    # handler which got the change relays the result.
+    return $result if !$user->is_local;
     return if $user->is_local  && !$user->{init_complete};  # local user not done registering
 
     # tell the user himself..

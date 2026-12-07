@@ -1031,7 +1031,9 @@ sub num {
 #
 sub umode {
     my ($to_server, $user, $mode_str) = @_;
-    my $str = $me->convert_umode_string($to_server, $mode_str);
+
+    # the mode string is in the perspective of the user's server.
+    my $str = $user->{server}->convert_umode_string($to_server, $mode_str);
     my $id = ts6_id($user);
     ":$id MODE $id $str"
 }

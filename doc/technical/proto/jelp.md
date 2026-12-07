@@ -13,6 +13,7 @@ pseudoservers.
 * [Format](#format)
   * [Line delimiters](#line-delimiters)
   * [Entity identifiers](#entity-identifiers)
+  * [Channel names](#channel-names)
   * [Message tags](#message-tags)
 * [Propagation](#propagation)
 * [Connection setup](#connection-setup)
@@ -70,6 +71,16 @@ User and server identifiers in JELP are of arbitrary length but limited to
 16 bytes. Servers SHOULD NOT use the prefix on UIDs to determine which server a
 user belongs to. Servers MAY reuse UIDs that are no longer active should the 16
 byte limit be exhausted.
+
+### Channel names
+
+Channel names never contain whitespace, commas (`,`), BEL (`0x07`) or NUL
+(`0x00`). Parameters are separated by whitespace, so a name containing it would
+be read as a different channel by the receiving server.
+
+A server MUST NOT create a channel with such a name. It SHOULD ignore a command
+which would create one or pass it on, such as [`SJOIN`](#sjoin),
+[`JOIN`](#join), [`FJOIN`](#fjoin) or [`INVITE`](#invite).
 
 ### Message tags
 
@@ -914,7 +925,7 @@ Forces an oper privilege change.
 * __UID__ - user whose privileges will be changed (determines propagation)
 * __flag__ - any number of [oper flags](../../oper_flags.md) may be added or
   removed in a single message, each as a separate parameter. those being removed
-  are prefixed by `-`; those being added have
+  are prefixed by `-`; those being added have no prefix
   
 Update the flags and acknowledge the change by broadcasting an
 [`OPER`](#oper) message to all servers including the one which issued `FOPER`.
@@ -934,7 +945,7 @@ Forces a user to part a channel.
 * __TS__ - channel TS
 * __reason__ - _optional_, part reason
 
-Commit the mode change and acknowledge it by broadcasting a
+Remove the user from the channel and acknowledge the change by broadcasting a
 [`PART`](#part) message to all servers including the one which issued `FPART`.
 
 ### FUMODE
@@ -951,9 +962,9 @@ Forces a user mode change.
 * __UID__ - user whose modes should be changed (determines propagation)
 * __modes__ - modes in the perspective of `<UID>` (no parameters)
 
-Remove the user from the channel and acknowledge the change by broadcasting a
+Commit the mode change and acknowledge it by broadcasting a
 [`UMODE`](#umode) message to all servers including the one which issued
-`FUMODE`.
+`FUMODE`. If no modes changed, nothing is sent.
 
 ### FUSERINFO
 

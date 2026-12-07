@@ -452,6 +452,20 @@ sub check_new_server {
     return;
 }
 
+# checks a channel name from a server, for a channel which might not exist.
+# only the characters are checked (see utils::validchan_chars()), since
+# servers may differ in RESVs and length limits. if the name is invalid, opers
+# are warned, and false is returned so the message can be ignored.
+sub check_channel_name {
+    my ($server, $msg, $ch_name) = @_;
+    return 1 if utils::validchan_chars($ch_name);
+    notice(server_protocol_warning =>
+        $server->notice_info,
+        'sent '.$msg->command." with invalid channel name '$ch_name'; ignored"
+    );
+    return;
+}
+
 # forward_global_command(\@servers_matching, command => @args)
 #
 # returns: hashref of servers matching (direct or not)

@@ -499,6 +499,9 @@ sub sjoin {
     my $nicklist = pop;
     my ($server, $msg, $source_serv, $ts, $ch_name, $mode_str_modes, @mode_params) = @_;
 
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     # UPDATE CHANNEL TIME
     #=================================
 
@@ -758,6 +761,9 @@ sub _join {
 
     # at this point, there must be a channel.
     return unless length $ch_name;
+
+    # it might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
 
     # find or create.
     my ($channel, $new) = $pool->lookup_or_create_channel($ch_name, $ts);
@@ -1485,10 +1491,13 @@ sub mode {
     }
 
     # handle the changes.
-    $target->do_mode_string_local($mode_str, 1);
+    my $result_mode_str = $target->do_mode_string_local($mode_str, 1);
+
+    # nothing changed. stop here; do not propagate.
+    return 1 if !$result_mode_str;
 
     # === Forward ===
-    $msg->broadcast(umode => $target, $mode_str);
+    $msg->broadcast(umode => $target, $result_mode_str);
 
     return 1;
 }

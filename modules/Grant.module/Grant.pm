@@ -43,7 +43,32 @@ our %oper_notices = (
 
 sub grant {
     my ($user, $event, $t_user, @flags) = @_;
-    @flags = simplify(@flags) or return;
+
+    # other servers read a '-' prefix as a removal.
+    if (grep { substr($_, 0, 1) eq '-' } @flags) {
+        $user->server_notice(grant => 'Use UNGRANT to remove flags');
+        return;
+    }
+
+    # only the flags the user doesn't have already.
+    my %has = map { $_ => 1 } $t_user->flags;
+    @flags  = grep { !$has{$_} } simplify(@flags);
+
+    # none added.
+    if (!@flags) {
+        $user->server_notice(grant => 'User already has all of those flags');
+        return;
+    }
+
+    # remote user. send out FOPER. TS6 can't carry it, so if the user is
+    # behind a TS6 link, stop here and announce nothing. (if the TS6 server
+    # is further away, the server linked to it drops the FOPER.)
+    if (!$t_user->is_local &&
+        !$t_user->forward(force_oper => $me, $t_user, @flags)) {
+        $user->server_notice(grant =>
+            "Can't change the flags of users on $$t_user{server}{name}");
+        return;
+    }
 
     # notice
     gnotice($user, grant =>
@@ -53,16 +78,11 @@ sub grant {
     if ($t_user->is_local) {
 
         # add the flags
-        @flags = $user->add_flags(@flags);
-        $user->update_flags;
+        @flags = $t_user->add_flags(@flags);
+        $t_user->update_flags;
 
         # tell other servers
-        broadcast(oper => $user, @flags);
-    }
-
-    # send out FOPER.
-    else {
-        $t_user->forward(force_oper => $me, $t_user, @flags);
+        broadcast(oper => $t_user, @flags);
     }
 
     return 1;
@@ -73,11 +93,24 @@ sub ungrant {
 
     # removing all flags.
     @flags = $t_user->flags if $flags[0] eq '*';
-    @flags = simplify(@flags);
+
+    # only the flags the user has.
+    my %has = map { $_ => 1 } $t_user->flags;
+    @flags  = grep { $has{$_} } simplify(@flags);
 
     # none removed.
     if (!@flags) {
         $user->server_notice(grant => "User doesn't have any of those flags");
+        return;
+    }
+
+    # remote user. send out FOPER. TS6 can't carry it, so if the user is
+    # behind a TS6 link, stop here and announce nothing. (if the TS6 server
+    # is further away, the server linked to it drops the FOPER.)
+    if (!$t_user->is_local &&
+        !$t_user->forward(force_oper => $me, $t_user, map { "-$_" } @flags)) {
+        $user->server_notice(grant =>
+            "Can't change the flags of users on $$t_user{server}{name}");
         return;
     }
 
@@ -89,21 +122,12 @@ sub ungrant {
     if ($t_user->is_local) {
 
         # remove the flags
-        @flags = $user->remove_flags(@flags);
-        $user->update_flags;
+        @flags = $t_user->remove_flags(@flags);
+        $t_user->update_flags;
 
         # tell other servers
-        broadcast(oper => $user, map { "-$_" } @flags);
+        broadcast(oper => $t_user, map { "-$_" } @flags);
     }
-
-    # send out FOPER.
-    else {
-        $t_user->forward(foper =>
-            $me, $t_user,
-            map { "-$_" } @flags
-        );
-    }
-
 
     return 1;
 }

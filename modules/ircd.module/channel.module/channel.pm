@@ -1028,7 +1028,7 @@ sub do_privmsgnotice {
     $command   = uc $command;
     my $lc_cmd = lc $command;
     my $is_tagmsg = $command eq 'TAGMSG';
-    my $remote_message = $message = $is_tagmsg ? '' : $message;
+    $message = '' if $is_tagmsg;
 
     # find the destinations
     my @users;
@@ -1162,8 +1162,10 @@ sub do_privmsgnotice {
         # already sent to this server.
         next USER if $sent{$location};
 
+        # the text as the can_* events left it. other servers deliver it as
+        # it is, without firing them again.
         $location->forward(privmsgnotice =>
-            $command, $source, $channel, $remote_message, %opts
+            $command, $source, $channel, $message, %opts
         );
         $sent{$location}++;
     }

@@ -428,6 +428,9 @@ sub umode {
     my ($server, $msg, $user, $mode_str) = @_;
     my $result_mode_str = $user->do_mode_string_local($mode_str, 1);
 
+    # nothing changed. stop here; do not propagate.
+    return if !$result_mode_str;
+
     # === Forward ===
     $msg->broadcast(umode => $user, $result_mode_str);
 
@@ -464,6 +467,10 @@ sub _join {
     # user *       ts
     # :uid JOIN  channel time
     my ($server, $msg, $user, $ch_name, $time) = @_;
+
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     my ($channel, $new) = $pool->lookup_or_create_channel($ch_name, $time);
 
     # take lower time if necessary.
@@ -483,13 +490,12 @@ sub oper {
     # :uid OPER  flag flag flag
     my ($server, $msg, $user, @flags) = @_;
 
-    # split into add and remove
+    # split into add and remove.
+    # @flags is forwarded as it is, so it keeps the '-' prefixes.
     my (@add, @remove);
     foreach my $flag (@flags) {
-        my $first = \substr($flag, 0, 1);
-        if ($$first eq '-') {
-            $$first = '';
-            push @remove, $flag;
+        if (substr($flag, 0, 1) eq '-') {
+            push @remove, substr($flag, 1);
             next;
         }
         push @add, $flag;
@@ -675,6 +681,9 @@ sub sjoin {
     my $nicklist = pop;
     my ($server, $msg, $source_serv, $ch_name, $ts,
         $mode_str_modes, @mode_params) = @_;
+
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
 
     # UPDATE CHANNEL TIME
     #=================================
@@ -977,6 +986,9 @@ sub invite {
     # :uid INVITE target ch_name
     my ($server, $msg, $user, $t_user, $ch_name) = @_;
 
+    # the channel does not have to exist, but the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     # local user.
     if ($t_user->is_local) {
         $t_user->fire(get_invited => $user, $ch_name);
@@ -1079,6 +1091,9 @@ sub fnick {
 sub fjoin {
     my ($server, $msg, $source_serv, $user, $ch_name, $ch_time) = @_;
 
+    # the channel might not exist yet, so the name has to be valid.
+    server::protocol::check_channel_name($server, $msg, $ch_name) or return;
+
     # not my user
     if (!$user->is_local) {
         $msg->forward_to($user, force_join =>
@@ -1143,6 +1158,9 @@ sub fumode {
 
     my $result_mode_str = $user->do_mode_string_local($mode_str, 1);
 
+    # nothing changed. stop here; do not propagate.
+    return if !$result_mode_str;
+
     # === Forward ===
     # forward this as a UMODE, plus to the source server
     $msg->forward_plus_one(umode => $user, $result_mode_str);
@@ -1162,7 +1180,6 @@ sub foper {
     # split into add and remove
     my (@add, @remove);
     foreach my $flag (@flags) {
-        my $first = \substr($flag, 0, 1);
         if (substr($flag, 0, 1) eq '-') {
             push @remove, substr($flag, 1);
             next;
@@ -1173,10 +1190,10 @@ sub foper {
     # commit changes locally
     @add = $user->add_flags(@add);
     @remove = $user->remove_flags(@remove);
-    $user->update_flags;
 
-    # nothing changed. stop here; do not propagate.
+    # nothing changed. stop here; do not notify or propagate.
     return if !@add && !@remove;
+    $user->update_flags;
 
     # === Forward ===
     # forward this as OPER, plus to the source server

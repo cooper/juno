@@ -94,6 +94,7 @@ setup() {
     Channel::Secret
     Channel::OpModerate
     Channel::Fantasy
+    Channel::NoColor
     Ban::Kline
     Ban::Resv
     Monitor
@@ -101,6 +102,7 @@ setup() {
     Utf8Only
     Modules
     Cloak
+    Grant
 [ file ]
     motd = 'etc/ircd.motd.example'
     log  = 'var/log/ircd.log'

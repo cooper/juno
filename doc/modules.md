@@ -812,23 +812,27 @@ CHECKOUT [<server_mask>] <branch/tag/commit>
 
 Allows the dynamic addition and removal of oper permissions directly from IRC.
 
-**`GRANT`** applies privileges to a user. Note that, if the target user
-is remote, the remote server may choose to silently reject the grant request,
-depending on the uplink privileges. Requires the `grant` oper flag.
+**`GRANT`** applies privileges to a user, making them an IRC operator if they
+weren't one already. Note that, if the target user is remote, the remote server
+may choose to silently reject the grant request, depending on the uplink
+privileges. Flags can't be changed for users on TS6 servers. Requires the
+`grant` oper flag.
 ```
 GRANT <nick> <flag> [<flag> ...]
 ```
 * __nick__ - the nickname of the target user.
 * __flag__ - an oper flag to be granted. any number of flags can be provided in
-  a space-separated list.
+  a space-separated list. flags can't start with `-`.
 
-**`UNGRANT`** does the opposite. Requires the `grant` oper flag.
+**`UNGRANT`** does the opposite. A user left with no flags is no longer an IRC
+operator, and loses their server notices until they `OPER` again. Requires the
+`grant` oper flag.
 ```
 UNGRANT <nick> <flag> [<flag> ...]
 ```
 * __nick__ the nickname of the target user.
-* __flag__ - an oper flag to be revoked. any number of flags can be provided in
-  a space-separated list.
+* __flag__ - an oper flag to be revoked, or `*` for all of them. any number of
+  flags can be provided in a space-separated list.
 
 Note that by giving an oper the `grant` flag, you are essentially giving him
 complete and total control over the IRC server, as he could easily grant
