@@ -1282,7 +1282,9 @@ sub _do_mode_string {
     # handle it, regardless if local or remote.
     my $result = $user->handle_mode_string($mode_str, $force) or return;
 
-    return if !$user->is_local;                 # remote not allowed
+    # remote user. we don't tell him or other servers; the server command
+    # handler which got the change relays the result.
+    return $result if !$user->is_local;
     return if $user->is_local  && !$user->{init_complete};  # local user not done registering
 
     # tell the user himself..

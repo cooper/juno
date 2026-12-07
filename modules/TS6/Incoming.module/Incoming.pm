@@ -1491,10 +1491,13 @@ sub mode {
     }
 
     # handle the changes.
-    $target->do_mode_string_local($mode_str, 1);
+    my $result_mode_str = $target->do_mode_string_local($mode_str, 1);
+
+    # nothing changed. stop here; do not propagate.
+    return 1 if !$result_mode_str;
 
     # === Forward ===
-    $msg->broadcast(umode => $target, $mode_str);
+    $msg->broadcast(umode => $target, $result_mode_str);
 
     return 1;
 }

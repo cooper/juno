@@ -945,7 +945,7 @@ Forces a user to part a channel.
 * __TS__ - channel TS
 * __reason__ - _optional_, part reason
 
-Commit the mode change and acknowledge it by broadcasting a
+Remove the user from the channel and acknowledge the change by broadcasting a
 [`PART`](#part) message to all servers including the one which issued `FPART`.
 
 ### FUMODE
@@ -962,9 +962,9 @@ Forces a user mode change.
 * __UID__ - user whose modes should be changed (determines propagation)
 * __modes__ - modes in the perspective of `<UID>` (no parameters)
 
-Remove the user from the channel and acknowledge the change by broadcasting a
+Commit the mode change and acknowledge it by broadcasting a
 [`UMODE`](#umode) message to all servers including the one which issued
-`FUMODE`.
+`FUMODE`. If no modes changed, nothing is sent.
 
 ### FUSERINFO
 

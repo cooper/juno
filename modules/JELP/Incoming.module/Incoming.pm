@@ -428,6 +428,9 @@ sub umode {
     my ($server, $msg, $user, $mode_str) = @_;
     my $result_mode_str = $user->do_mode_string_local($mode_str, 1);
 
+    # nothing changed. stop here; do not propagate.
+    return if !$result_mode_str;
+
     # === Forward ===
     $msg->broadcast(umode => $user, $result_mode_str);
 
@@ -1155,6 +1158,9 @@ sub fumode {
     }
 
     my $result_mode_str = $user->do_mode_string_local($mode_str, 1);
+
+    # nothing changed. stop here; do not propagate.
+    return if !$result_mode_str;
 
     # === Forward ===
     # forward this as a UMODE, plus to the source server

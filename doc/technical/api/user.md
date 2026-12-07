@@ -651,7 +651,11 @@ Handles a mode string with
 notifying user and uplinks.
 
 If user is local, a MODE message will notify user with the result of any
-changes. The mode message will then be forwarded to uplinks.
+changes. The mode message will then be forwarded to uplinks. If user is
+remote, the changes are made, but nobody is notified.
+
+Returns a mode string of changes that occurred such as `+io`, or nothing if
+user is local and has not finished registering.
 
 ```perl
 $user->do_mode_string('+io', 1);
@@ -673,6 +677,10 @@ changes.
 
 Unlike [`->do_mode_string()`](#user-do_mode_stringmode_string-force), the
 mode message will only be handled locally and will NOT be forwarded uplinks.
+
+Returns a mode string of changes that occurred such as `+i`, even if user is
+remote, or nothing if user is local and has not finished registering. Server
+command handlers relay this, so only what changed is passed on.
 
 ```perl
 $user->do_mode_string_local('+i');
