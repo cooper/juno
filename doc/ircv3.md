@@ -11,6 +11,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
     * [netsplit and netjoin](https://ircv3.net/specs/batches/netsplit)
 * [account-tag](https://ircv3.net/specs/extensions/account-tag)
 * [account-notify](https://ircv3.net/specs/extensions/account-notify)
+* [account-extban](https://ircv3.net/specs/extensions/account-extban)
+  (`$r:account`; see [Core::Matchers](modules.md#core))
 * [extended-join](https://ircv3.net/specs/extensions/extended-join)
 * [away-notify](https://ircv3.net/specs/extensions/away-notify)
 * [chghost](https://ircv3.net/specs/extensions/chghost)

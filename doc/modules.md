@@ -86,7 +86,14 @@ it depends on several other core modules, providing a convenient way to load all
 of these essential modules at once.
 
 * __Core::ChannelModes__ - provides RFC/most basic channel modes.
-* __Core::Matchers__ - provides basic RFC hostmask matching functionality.
+* __Core::Matchers__ - provides basic RFC hostmask matching functionality,
+  plus these extended masks, which work anywhere a mask does (bans, exceptions,
+  the access list, etc.):
+    * `$o` - any IRC operator.
+    * `$o:flag` - an IRC operator with the given oper flag.
+    * `$r` - any user logged in to an account.
+    * `$r:account` - a user logged in to a matching account. Wildcards work,
+      and the account name is compared using the server's casemapping.
 * __Core::OperNotices__ - includes essential server notice formats.
 * __Core::RegistrationCommands__ - essential user registration commands.
 * __Core::UserCommands__ - essential user commands.
@@ -281,7 +288,7 @@ MODE #googleplex A
 There is no requirement that masks in the access list are in the standard IRC
 POSIX-like format. They can also include any extmasks or other user matchers
 provided by modules. For example the following example utilizes the `$r`
-extmask to auto-owner any users logged into the services account `mitch`.
+extmask to auto-owner any users logged in to the account `mitch`.
 
 ```
 MODE #k +A q:$r:mitch
