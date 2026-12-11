@@ -54,3 +54,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   for a client certificate (any certificate is accepted, and none is required),
   and its SHA-256 fingerprint, in lowercase hex, is sent to services when
   authentication starts.
+* [WHOX](https://ircv3.net/specs/extensions/whox) (`WHO <mask> %<fields>`)
+  is supported, which clients use with `account-notify` and `extended-join` to
+  track accounts. Like other servers, the account field (`a`) is `0` for a
+  user who isn't logged in, the idle time (`l`) is `0` for users on other
+  servers, and the op level (`o`) is always `n/a`. Other empty fields are `*`.
