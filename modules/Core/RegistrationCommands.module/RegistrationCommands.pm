@@ -109,14 +109,32 @@ sub cap_ls {
         } @flags;
     }
 
-    $conn->early_reply(CAP => "LS :@flags");
+    _cap_reply($conn, LS => $version >= 302, @flags);
 }
 
 # CAP LIST: display the client's active caps.
 sub cap_list {
     my ($conn, $event, @args) = @_;
     my @flags = @{ $conn->{cap_flags} || [] };
-    $conn->early_reply(CAP => "LIST :@flags");
+    _cap_reply($conn, LIST => ($conn->{cap_version} || 0) >= 302, @flags);
+}
+
+# send a CAP LS or LIST reply. for CAP version 302, a list that doesn't fit
+# in one line is split, with * before the list on every line but the last.
+# older clients can only be sent one line.
+sub _cap_reply {
+    my ($conn, $subcmd, $v302, @flags) = @_;
+    my $target = ($conn->user || $conn)->{nick} // '*';
+    my $max = 510 - length ":$$me{name} CAP $target $subcmd * :";
+    my @lines = ([]);
+    foreach my $flag (@flags) {
+        push @lines, [] if $v302 && @{ $lines[-1] } &&
+            length("@{ $lines[-1] } $flag") > $max;
+        push @{ $lines[-1] }, $flag;
+    }
+    my $last = pop @lines;
+    $conn->early_reply(CAP => "$subcmd * :@$_") for @lines;
+    $conn->early_reply(CAP => "$subcmd :@$last");
 }
 
 # CAP REQ: client requests a capability.
