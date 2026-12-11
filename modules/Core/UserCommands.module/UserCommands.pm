@@ -1037,24 +1037,24 @@ sub add_who_callbacks {
             push @$fields, $ruser->hops_to($quser);
         },
 
-        # idle time
+        # idle time. 0 for remote users, whose idle time we don't know.
         l => sub {
             my ($ruser, $quser, $who, $fields) = @_;
-            my $last = $quser->conn ? $quser->conn->{last_command} : 0;
-            my $idle = time - ($last || 0);
+            my $idle = $quser->conn ?
+                time - ($quser->conn->{last_command} || 0) : 0;
             push @$fields, $idle;
         },
 
-        # account name
+        # account name. 0 when not logged in.
         a => sub {
             my ($ruser, $quser, $who, $fields) = @_;
-            push @$fields, $quser->{account} ? $quser->{account}{name} : undef;
+            push @$fields, $quser->{account} ? $quser->{account}{name} : 0;
         },
 
-        # op level
+        # op level. we don't have op levels, so n/a, like other servers.
         o => sub {
             my ($ruser, $quser, $who, $fields) = @_;
-            push @$fields, undef; #TODO
+            push @$fields, 'n/a';
         },
 
         # real name
