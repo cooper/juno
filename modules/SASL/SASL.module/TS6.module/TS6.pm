@@ -99,6 +99,15 @@ sub encap_sasl {
     $agent_uid  = uid_from_ts6($agent_uid);
     $target_uid = uid_from_ts6($target_uid);
 
+    # this is a client talking to our own agent (the Account module makes this
+    # server its own SASL agent). the first UID is the client's here. there is
+    # only one agent on the network, so a broadcast mask needs no forwarding.
+    if (defined &M::Account::is_agent_uid &&
+      M::Account::is_agent_uid($target_uid)) {
+        return M::Account::remote_sasl($source_serv, $agent_uid,
+            $mode, $data, $ip);
+    }
+
     # if the server mask is not exactly equal to this server's name,
     # propagate the message and do nothing else. only SASL agents are permitted
     # to respond to broadcast ('*') messages.

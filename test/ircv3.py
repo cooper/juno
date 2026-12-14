@@ -235,8 +235,8 @@ def valid_utf8(line):
 
 # a fake JELP server, fake.test (SID 9), linked to a.test
 class Fake:
-    def __init__(s, desc=b'fake server'):
-        s.sock = raw()
+    def __init__(s, port=A, desc=b'fake server'):
+        s.sock = raw(port)
         s.buf, s.log = b'', []
         s.send(b'SERVER 9 fake.test 22.00 13.40 %d :%s' % (int(time.time()), desc),
                'PASS test')
@@ -297,8 +297,8 @@ class Fake:
 
 # a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test
 class Fake6(Fake):
-    def __init__(s):
-        s.sock = raw(A_TS6)
+    def __init__(s, port=A_TS6):
+        s.sock = raw(port)
         s.buf, s.log = b'', []
         s.send('PASS test TS 6 :9ZZ',
                'CAPAB :QS EX CHW IE KLN KNOCK TB UNKLN CLUSTER ENCAP SERVICES '
@@ -741,6 +741,72 @@ def cap_new_del_use_nick_and_reach_negotiating_clients():
     neg = raw_read(s, 0.5)
     assert find(neg, lambda l: ' NEW ' in l and 'setname' in l), f'negotiating client got no NEW: {neg}'
 
+# the lines of a CAP LS or LIST reply, up to the one without *
+def cap_reply(c, subcmd):
+    lines, end = [], time.time() + 5
+    while time.time() < end:
+        for l in c.read(0.3):
+            p = params_of(l)
+            if cmd_of(l) == 'CAP' and p[1] == subcmd:
+                lines.append(l)
+                if len(p) == 3:     # no *
+                    return lines
+    raise Exception(f'{c.nick}: no end to CAP {subcmd}: {lines}')
+
+# the caps in a CAP LS or LIST reply which had to be split
+def split_caps(lines, subcmd):
+    assert len(lines) > 1, f'CAP {subcmd} not split: {lines}'
+    for l in lines:
+        n = len(l.encode('utf-8', 'surrogateescape')) + 2
+        assert n <= 512, f'CAP {subcmd} line is {n} bytes: {l}'
+    caps = [t for l in lines for t in params_of(l)[-1].split()]
+    dup = {t for t in caps if caps.count(t) > 1}
+    assert not dup, f'CAP {subcmd} repeats {dup}: {lines}'
+    return caps
+
+@test
+def cap_ls_and_list_split_long_replies():
+    o = client('co', A, caps=[])
+    o.send('OPER admin test')
+    o.wait(' 381 ')
+    o.send('MODLOAD CapTest')
+    o.read(1.5)
+    dummies = {f'juno.test/dummy-{n:02d}' for n in range(1, 41)}
+    try:
+        c = client('cx', A, caps=[])
+
+        # 302: split, with values
+        c.send('CAP LS 302')
+        ls = dict(t.partition('=')[::2]
+                  for t in split_caps(cap_reply(c, 'LS'), 'LS'))
+        missing = dummies - set(ls)
+        assert not missing, f'CAP LS is missing {sorted(missing)}'
+        assert 'message-tags' in ls, f'CAP LS lost the real caps: {sorted(ls)}'
+        assert ls['juno.test/dummy-10'] == 'value10' and \
+            ls['juno.test/dummy-01'] == '', f'CAP LS values: {ls}'
+
+        # before 302: one line, without values
+        c.send('CAP LS')
+        ls = cap_reply(c, 'LS')
+        assert len(ls) == 1 and ' * ' not in ls[0], f'CAP LS without 302 split: {ls}'
+        assert dummies <= set(params_of(ls[0])[-1].split()), \
+            f'CAP LS without 302 is missing caps: {ls}'
+
+        # LIST is split the same way
+        names = sorted(dummies)
+        for i in range(0, len(names), 10):
+            c.send('CAP REQ :' + ' '.join(names[i:i + 10]))
+            assert ' ACK ' in c.wait(' CAP '), f'REQ {names[i:i + 10]} refused'
+        c.send('CAP LIST')
+        got = set(split_caps(cap_reply(c, 'LIST'), 'LIST'))
+        want = dummies | {'cap-notify'}
+        assert got == want, f'CAP LIST: extra {got - want}, missing {want - got}'
+    finally:
+        o.send('MODUNLOAD CapTest')
+        o.read(1.5)
+    left = dummies & set(ls_caps())
+    assert not left, f'CapTest caps still advertised after unload: {sorted(left)}'
+
 # --- MONITOR ---
 
 @test
@@ -890,7 +956,7 @@ def channel_name_with_at_sign():
 
 @test
 def utf8only_server_handshake_not_checked():
-    f = Fake(b'caf\xe9 server')
+    f = Fake(desc=b'caf\xe9 server')
     try:
         assert f.ready, f'link with a non-UTF-8 description refused: {f.log}'
         assert not find(f.log, lambda l: 'INVALID_UTF8' in l), f.log
@@ -1988,6 +2054,473 @@ def no_implicit_names_on_join():
                      if cmd_of(l) == '353')
     listed = {n.lstrip('~&@%+') for n in names.split()}
     assert {p.nick, q.nick} <= listed, f'NAMES listed {names!r}'
+
+# --- extended-monitor ---
+
+EM_CAPS = ['extended-monitor', 'away-notify', 'account-notify', 'chghost',
+           'setname']
+
+# lines from nick with one of the given commands
+def from_nick(lines, nick, *cmds):
+    return find(lines, lambda l: cmd_of(l) in cmds and
+                strip_tags(l).startswith(f':{nick}!'))
+
+@test
+def extended_monitor_notifications():
+    assert 'extended-monitor' in CAPS, f'extended-monitor not offered: {CAPS}'
+    t = client('et', A, caps=['setname'])
+    r = client('er', B, caps=[])
+    w = client('ew', A, caps=EM_CAPS)                       # gets everything
+    p = client('ep', A, caps=EM_CAPS[1:])                   # no extended-monitor
+    n = client('en', A, caps=['extended-monitor'])          # no notify caps
+    for c in (w, p, n):
+        c.send(f'MONITOR + {t.nick},{r.nick}')
+    drain(w, p, n)
+    cmds = ('AWAY', 'ACCOUNT', 'CHGHOST', 'SETNAME', 'QUIT', 'JOIN')
+
+    t.send('AWAY :gone')
+    lw, lp, ln = drain(w, p, n)
+    away = from_nick(lw, t.nick, 'AWAY')
+    assert away and params_of(away[0]) == ['gone'], f'no AWAY: {lw}'
+    assert not from_nick(lp, t.nick, *cmds), f'watcher without the cap: {lp}'
+    assert not from_nick(ln, t.nick, *cmds), f'watcher without away-notify: {ln}'
+
+    t.send('AWAY')
+    lw = drain(w)[0]
+    away = from_nick(lw, t.nick, 'AWAY')
+    assert away and params_of(away[0]) == [], f'no AWAY on return: {lw}'
+
+    t.send('SETNAME :Watched Name')
+    lw = drain(w)[0]
+    assert from_nick(lw, t.nick, 'SETNAME'), f'no SETNAME: {lw}'
+
+    t.send(f'MODE {t.nick} -x')                             # +x on connect
+    lw, lp = drain(w, p)
+    chg = from_nick(lw, t.nick, 'CHGHOST')
+    assert len(chg) == 1, f'no CHGHOST: {lw}'
+    assert not from_nick(lw, t.nick, 'QUIT', 'JOIN'), f'host change emulated: {lw}'
+    assert not from_nick(lp, t.nick, *cmds), f'watcher without the cap: {lp}'
+
+    r.send('AWAY :far away')
+    lw = drain(w, t=1.2)[0]
+    away = from_nick(lw, r.nick, 'AWAY')
+    assert away and params_of(away[0]) == ['far away'], f'remote target: {lw}'
+
+    w.send(f'MONITOR - {t.nick}')
+    w.read(0.3)
+    t.send('AWAY :again')
+    lw = drain(w)[0]
+    assert not from_nick(lw, t.nick, *cmds), f'removed watcher still told: {lw}'
+
+@test
+def extended_monitor_once_with_shared_channel():
+    t = client('es', A, caps=[])
+    w = client('ex', A, caps=EM_CAPS)
+    join(f'#em{next(_n)}', t, w)
+    w.send(f'MONITOR + {t.nick}')
+    w.read(0.5)
+    t.send('AWAY :here and there')
+    lw = drain(w)[0]
+    assert len(from_nick(lw, t.nick, 'AWAY')) == 1, f'not exactly one AWAY: {lw}'
+
+@test
+def extended_monitor_account():
+    t = client('ea', A, caps=[])
+    w = client('ey', A, caps=EM_CAPS)
+    w.send(f'MONITOR + {t.nick}')
+    w.read(0.5)
+    f = Fake()
+    try:
+        uid = f.uid(t.nick)
+        f.send(f':9 SASLSET a.test {uid} * * * emacct')
+        lw = drain(w)[0]
+        acct = from_nick(lw, t.nick, 'ACCOUNT')
+        assert acct and params_of(acct[0]) == ['emacct'], f'no login: {lw}'
+        f.send(f':9 SASLSET a.test {uid} * * * *')
+        lw = drain(w)[0]
+        acct = from_nick(lw, t.nick, 'ACCOUNT')
+        assert acct and params_of(acct[0]) == ['*'], f'no logout: {lw}'
+    finally:
+        f.close()
+
+# --- Account: built-in services on c.test ---
+#
+# c.test isn't linked to a.test or b.test. It loads Account, which makes it
+# its own SASL agent and checks accounts against an identity provider. Here
+# that's a fake LDAP server (PLAIN binds) and a fake OAuth 2.0 token
+# introspection endpoint (OAUTHBEARER), both run by these tests.
+
+import base64, json, threading, http.server, socketserver
+
+C_PORT = int(os.environ.get('JUNO_TEST_C') or 0)
+C_TS6 = int(os.environ.get('JUNO_TEST_C_TS6') or 0)
+C_LOG = os.environ.get('JUNO_TEST_C_LOG', '')
+LDAP_PORT = int(os.environ.get('JUNO_TEST_LDAP') or 0)
+OAUTH_PORT = int(os.environ.get('JUNO_TEST_OAUTH') or 0)
+
+LONG_PASSWORD = 'x' * 320          # base64 of the PLAIN message is > 400
+LDAP_ACCOUNTS = {
+    'uid=alice,ou=people,dc=example,dc=test': 'app-password-1',
+    'uid=bob,ou=people,dc=example,dc=test':   'app-password-2',
+    'uid=longpw,ou=people,dc=example,dc=test': LONG_PASSWORD,
+}
+LDAP_BINDS = []                     # DNs juno bound as
+TOKENS = {
+    'good-token':  {'active': True, 'username': 'alice@example.test', 'client_id': 'juno'},
+    'app-token':   {'active': True, 'username': 'bob@example.test', 'client_id': 'webapp'},
+    'other-token': {'active': True, 'username': 'alice@example.test', 'client_id': 'evil'},
+    'old-token':   {'active': False},
+}
+
+# BER, just enough for an LDAP simple bind
+def ber(tag, content):
+    n = len(content)
+    if n < 0x80:
+        head = bytes([n])
+    else:
+        x = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+        head = bytes([0x80 | len(x)]) + x
+    return bytes([tag]) + head + content
+
+def ber_read(b, i):
+    tag, n, i = b[i], b[i + 1], i + 2
+    if n & 0x80:
+        k = n & 0x7f
+        n, i = int.from_bytes(b[i:i + k], 'big'), i + k
+    return tag, b[i:i + n], i + n
+
+class FakeLDAP(socketserver.BaseRequestHandler):
+    def handle(s):
+        buf = b''
+        s.request.settimeout(10)
+        while True:
+            try:
+                d = s.request.recv(65536)
+            except OSError:
+                return
+            if not d:
+                return
+            buf += d
+            while len(buf) > 2:
+                try:
+                    _, msg, end = ber_read(buf, 0)
+                except IndexError:
+                    break
+                if end > len(buf):
+                    break
+                buf = buf[end:]
+                _, msgid, i = ber_read(msg, 0)
+                op, body, _ = ber_read(msg, i)
+                if op == 0x42:              # unbind
+                    return
+                if op != 0x60:              # only binds
+                    continue
+                _, _, j = ber_read(body, 0)             # version
+                _, dn, j = ber_read(body, j)            # name
+                _, pw, j = ber_read(body, j)            # simple
+                dn, pw = dn.decode(), pw.decode()
+                LDAP_BINDS.append(dn)
+                code = 0 if LDAP_ACCOUNTS.get(dn) == pw else 49
+                resp = ber(0x61, ber(0x0a, bytes([code])) + ber(0x04, b'') +
+                       ber(0x04, b''))
+                s.request.sendall(ber(0x30, ber(0x02, msgid) + resp))
+
+class FakeTokens(http.server.BaseHTTPRequestHandler):
+    def log_message(s, *a):
+        pass
+
+    def do_POST(s):
+        good = 'Basic ' + base64.b64encode(b'juno:juno-secret').decode()
+        n = int(s.headers.get('Content-Length') or 0)
+        form = dict(p.split('=', 1) for p in s.rfile.read(n).decode().split('&') if '=' in p)
+        if s.path != '/oauth2/token/introspect' or s.headers.get('Authorization') != good:
+            s.send_response(401)
+            s.end_headers()
+            return
+        body = json.dumps(TOKENS.get(form.get('token'), {'active': False})).encode()
+        s.send_response(200)
+        s.send_header('Content-Type', 'application/json')
+        s.send_header('Content-Length', str(len(body)))
+        s.end_headers()
+        s.wfile.write(body)
+
+def serve(server):
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+if C_PORT:
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    serve(socketserver.ThreadingTCPServer(('127.0.0.1', LDAP_PORT), FakeLDAP))
+    serve(http.server.ThreadingHTTPServer(('127.0.0.1', OAUTH_PORT), FakeTokens))
+
+def need_c():
+    if not C_PORT:
+        raise Skip('no c.test')
+
+def b64(data):
+    return base64.b64encode(data if isinstance(data, bytes) else data.encode()).decode()
+
+# AUTHENTICATE with a message, split in 400-byte chunks the way clients do
+def authenticate(s, data):
+    enc = b64(data)
+    chunks = [enc[i:i + 400] for i in range(0, len(enc), 400)] or ['+']
+    if len(chunks[-1]) == 400:
+        chunks.append('+')
+    for c in chunks:
+        s.sendall(f'AUTHENTICATE {c}\r\n'.encode())
+    return raw_read(s, 2)
+
+def numerics(lines, *nums):
+    return [l for l in lines if len(l.split(' ')) > 1 and l.split(' ')[1] in nums]
+
+def c_sasl(mech):
+    s = raw(C_PORT)
+    return s, sasl_start(s, mech)
+
+@test
+def account_mechanisms_offered():
+    need_c()
+    s = raw(C_PORT)
+    s.sendall(b'CAP LS 302\r\n')
+    ls = raw_read(s, 1)
+    assert find(ls, lambda l: ' LS ' in l and 'sasl=EXTERNAL,OAUTHBEARER,PLAIN' in l), \
+        f'sasl value on c.test: {ls}'
+
+@test
+def account_plain_login():
+    need_c()
+    s, ls = c_sasl('PLAIN')
+    assert 'AUTHENTICATE +' in ls, f'no empty challenge: {ls}'
+    ls = authenticate(s, '\0alice\0app-password-1')
+    assert numerics(ls, '900') and 'alice' in numerics(ls, '900')[0], f'no RPL_LOGGEDIN: {ls}'
+    assert numerics(ls, '903'), f'no RPL_SASLSUCCESS: {ls}'
+    assert 'uid=alice,ou=people,dc=example,dc=test' in LDAP_BINDS, LDAP_BINDS
+
+    # still logged in once registered
+    s.sendall(b'CAP END\r\n')
+    ls = raw_read(s, 1.5)
+    me = params_of(numerics(ls, '001')[0])[0]
+    s.sendall(f'WHOIS {me}\r\n'.encode())
+    ls = raw_read(s, 1)
+    assert find(numerics(ls, '330'), lambda l: params_of(l)[2] == 'alice'), \
+        f'not logged in after registering: {ls}'
+
+@test
+def account_plain_wrong_password():
+    need_c()
+    s, ls = c_sasl('PLAIN')
+    ls = authenticate(s, '\0alice\0wrong')
+    assert numerics(ls, '904') and not numerics(ls, '900', '903'), ls
+
+@test
+def account_plain_authzid_must_match():
+    need_c()
+    s, ls = c_sasl('PLAIN')
+    ls = authenticate(s, 'bob\0alice\0app-password-1')
+    assert numerics(ls, '904') and not numerics(ls, '900'), ls
+
+@test
+def account_plain_long_message():
+    need_c()
+    s, ls = c_sasl('PLAIN')
+    ls = authenticate(s, '\0longpw\0' + LONG_PASSWORD)
+    assert numerics(ls, '903'), f'chunked PLAIN failed: {ls}'
+
+@test
+def account_secrets_not_logged():
+    need_c()
+    if not C_LOG:
+        raise Skip('no c.test log')
+    with open(C_LOG, 'rb') as fh:
+        log = fh.read().decode('utf-8', 'replace')
+    for secret in ('app-password-1', 'juno-secret', 'good-token'):
+        assert secret not in log, f'{secret} is in the log'
+
+@test
+def account_oauthbearer_login():
+    need_c()
+    s, ls = c_sasl('OAUTHBEARER')
+    assert 'AUTHENTICATE +' in ls, ls
+    ls = authenticate(s, 'n,,\x01auth=Bearer good-token\x01\x01')
+    assert find(numerics(ls, '900'), lambda l: 'alice' in l), ls
+    assert numerics(ls, '903'), ls
+
+@test
+def account_oauthbearer_other_allowed_client():
+    # a token another allowed client got logs in too: one account everywhere
+    need_c()
+    s, ls = c_sasl('OAUTHBEARER')
+    ls = authenticate(s, 'n,a=bob,\x01auth=Bearer app-token\x01\x01')
+    assert find(numerics(ls, '900'), lambda l: 'bob' in l), ls
+
+@test
+def account_oauthbearer_rejected():
+    need_c()
+    for token in ('other-token', 'old-token', 'nonsense'):
+        s, ls = c_sasl('OAUTHBEARER')
+        ls = authenticate(s, f'n,,\x01auth=Bearer {token}\x01\x01')
+        err = b64('{"status":"invalid_token"}')
+        assert f'AUTHENTICATE {err}' in ls, f'{token}: no error challenge: {ls}'
+        assert not numerics(ls, '900', '903'), f'{token} logged in: {ls}'
+        s.sendall(b'AUTHENTICATE AQ==\r\n')
+        ls = raw_read(s, 1)
+        assert numerics(ls, '904'), f'{token}: no ERR_SASLFAIL: {ls}'
+
+@test
+def account_unknown_mechanism():
+    need_c()
+    s, ls = c_sasl('SCRAM-SHA-256')
+    assert find(numerics(ls, '908'), lambda l: 'EXTERNAL,OAUTHBEARER,PLAIN' in l), ls
+    assert numerics(ls, '904'), ls
+
+@test
+def account_external_without_certificate():
+    need_c()
+    s, ls = c_sasl('EXTERNAL')
+    assert numerics(ls, '904'), ls
+
+@test
+def account_reauthenticate():
+    need_c()
+    c = C(nick('ra'), C_PORT, caps=['sasl', 'account-notify'])
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0alice\0app-password-1'))
+    c.wait(' 903 ')
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0bob\0app-password-2'))
+    l = c.wait(' 900 ')
+    assert 'bob' in l, l
+    c.send(f'WHOIS {c.nick}')
+    l = c.wait(' 330 ')
+    assert params_of(l)[2] == 'bob', l
+
+# log a client on c.test in as alice, returning it
+def c_alice(base='cm', caps=('sasl',)):
+    c = C(nick(base), C_PORT, caps=list(caps))
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0alice\0app-password-1'))
+    c.wait(' 903 ')
+    return c
+
+ACCT_FP = hashlib.sha256(b'a test certificate').hexdigest()
+
+@test
+def account_certfp_commands():
+    need_c()
+    anon = C(nick('ca'), C_PORT)
+    anon.send(f'CERTFP ADD {ACCT_FP}')
+    assert 'logged in' in anon.wait('NOTICE'), anon.log[-3:]
+
+    c = c_alice()
+    c.send(f'CERTFP ADD {ACCT_FP}')
+    assert 'Added' in c.wait(ACCT_FP), c.log[-3:]
+    c.send('CERTFP ADD nothex')
+    assert 'not a certificate' in c.wait('NOTICE'), c.log[-3:]
+    c.send('CERTFP LIST')
+    ls = c.read(1)
+    assert find(ls, lambda l: ' 760 ' in l and params_of(l)[1:3] == ['alice', ACCT_FP]), ls
+    assert find(ls, lambda l: ' 761 ' in l), ls
+
+# fake6.test linked to c.test. returns it and our agent's TS6 UID.
+def c_fake6():
+    f = Fake6(C_TS6)
+    assert f.ready, f'TS6 link to c.test failed: {f.log}'
+    return f, f.uid('SaslServ')
+
+# a line a fake server got, whether already read or still coming
+def seen(f, pred):
+    return (find(f.log, pred) or [f.wait(pred)])[-1]
+
+def ts6_sasl(f, agent, uid, mode, *args):
+    f.send(f':9ZZ ENCAP c.test SASL {uid} {agent} {mode} ' + ' '.join(args))
+
+@test
+def account_ts6_external():
+    need_c()
+    fp = hashlib.sha256(b'another test certificate').hexdigest()
+    c = c_alice()
+    c.send(f'CERTFP ADD {fp}')
+    c.wait(fp)
+    f, agent = c_fake6()
+    try:
+        assert find(f.log, lambda l: 'MECHLIST' in l and 'OAUTHBEARER' in l), \
+            'no MECHLIST in the burst'
+        uid = '9ZZAAAAAX'
+        ts6_sasl(f, agent, uid, 'H', 'some.host', '127.0.0.1')
+        ts6_sasl(f, agent, uid, 'S', 'EXTERNAL', fp)
+        l = f.wait(lambda l: f' SASL {agent} {uid} C ' in l)
+        assert l and l.endswith(' C +'), f'no challenge: {f.log[-5:]}'
+        ts6_sasl(f, agent, uid, 'C', '+')
+        l = seen(f, lambda l: ' SVSLOGIN ' in l)
+        assert l and l.split()[-5:] == [uid, '*', '*', '*', 'alice'], f'SVSLOGIN: {l}'
+        l = seen(f, lambda l: f' SASL {agent} {uid} D ' in l)
+        assert l and l.endswith(' D S'), f'not done: {f.log[-5:]}'
+    finally:
+        f.close()
+
+@test
+def account_ts6_plain_failure():
+    need_c()
+    f, agent = c_fake6()
+    try:
+        uid = '9ZZAAAAAY'
+        ts6_sasl(f, agent, uid, 'S', 'PLAIN')
+        f.wait(lambda l: f' SASL {agent} {uid} C +' in l)
+        ts6_sasl(f, agent, uid, 'C', b64('\0alice\0nope'))
+        l = seen(f, lambda l: f' SASL {agent} {uid} D ' in l)
+        assert l and l.endswith(' D F'), f'not failed: {f.log[-5:]}'
+        assert not find(f.log, lambda l: f'SVSLOGIN {uid}' in l), 'logged in anyway'
+    finally:
+        f.close()
+
+@test
+def account_login_reaches_ts6():
+    need_c()
+    f, agent = c_fake6()
+    try:
+        c = C(nick('ct'), C_PORT, caps=['sasl'])
+        cuid = f.uid(c.nick)
+        c.send('AUTHENTICATE PLAIN')
+        c.wait('AUTHENTICATE +')
+        c.send('AUTHENTICATE ' + b64('\0alice\0app-password-1'))
+        c.wait(' 903 ')
+        l = seen(f, lambda l: f' SU {cuid} alice' in l)
+        assert l, f'no ENCAP * SU: {f.log[-5:]}'
+
+        # someone who logged in before registering is introduced logged in
+        s = raw(C_PORT)
+        sasl_start(s, 'PLAIN')
+        authenticate(s, '\0bob\0app-password-2')
+        s.sendall(b'CAP END\r\n')
+        l = seen(f, lambda l: cmd_of(l) == 'EUID' and params_of(l)[9] == 'bob')
+        assert l, f'EUID without the account: {f.log[-5:]}'
+    finally:
+        f.close()
+
+@test
+def account_jelp_remote_plain():
+    need_c()
+    f = Fake(C_PORT)
+    try:
+        assert f.ready, f'JELP link to c.test failed: {f.log}'
+        agent = f.uid('SaslServ')
+        uid = '9q'
+        f.send(f':9 SASLHOST c.test {uid} {agent} some.host 127.0.0.1',
+               f':9 SASLSTART c.test {uid} {agent} PLAIN')
+        l = f.wait(lambda l: cmd_of(l) == 'SASLDATA')
+        assert l and params_of(l) == ['fake.test', agent, uid, '+'], \
+            f'{l} (agent {agent}): {f.log[-6:]}'
+        f.send(f':9 SASLDATA c.test {uid} {agent} ' + b64('\0alice\0app-password-1'))
+        l = seen(f, lambda l: cmd_of(l) == 'SASLSET')
+        assert l and params_of(l) == ['fake.test', uid, '*', '*', '*', 'alice'], \
+            f'{l}: {f.log[-6:]}'
+        l = seen(f, lambda l: cmd_of(l) == 'SASLDONE')
+        assert l and params_of(l) == ['fake.test', agent, uid, 'S'], f'{l}'
+    finally:
+        f.close()
 
 print()
 fails = [r for r in results if not r[1]]

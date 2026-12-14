@@ -25,6 +25,7 @@ but are present here.
 * [Channel options](#channel-options)
   * [Fantasy commands](#fantasy-commands)
 * [Services options](#services-options)
+* [Accounts](#accounts)
 * [Listening](#listening)
 * [Server uplinks](#server-uplinks)
 * [IRC operators](#irc-operators)
@@ -144,6 +145,7 @@ modules, see [this document](modules.md).
         Cloak                       # Hostname cloaking
         Alias                       # Support for command aliases
         SASL                        # Support for SASL authentication (for services)
+        #Account                    # Built-in account services (SASL agent)
         JELP                        # Juno Extensible Linking Protocol
         #TS6                        # TS6 linking protocol
 
@@ -485,6 +487,39 @@ configuration.
         
         saslserv_allow_reauthentication = on    # allow reauthentication?
         saslserv_max_failures = 3               # SASL failures before dropping
+
+## Accounts
+
+Used by the [Account](modules.md#account) module, which makes juno its own SASL
+agent and checks accounts against an identity provider. Each mechanism is
+offered only if what it needs is configured.
+
+    [ accounts ]
+
+        # PLAIN: an LDAP simple bind as the account. %s is the account name.
+        ldap_url     = 'ldaps://127.0.0.1:636'
+        ldap_bind_dn = 'uid=%s,ou=people,dc=example,dc=org'
+        ldap_ca_file = '/etc/ssl/idp-ca.pem'        # if its cert isn't trusted
+        ldap_verify  = on                           # verify the LDAP server's cert
+
+        # OAUTHBEARER: token introspection (RFC 7662), authenticated with a
+        # confidential OAuth 2.0 client.
+        oauth_introspect_url  = 'https://idp.example.org/oauth2/token/introspect'
+        oauth_client_id       = 'juno'
+        oauth_client_secret   = 'the client secret'
+        oauth_allowed_clients = [ 'juno', 'webapp' ] # accept tokens from these clients
+        oauth_account_claim   = 'username'          # which claim is the account
+        oauth_strip_realm     = on                  # alice@example.org => alice
+
+        # EXTERNAL: TLS client certificates added with CERTFP.
+        certfp = on
+
+        timeout = 10        # seconds to wait for the identity provider
+
+Account names are what the identity provider calls them, lowercased: letters,
+numbers, `.`, `_` and `-`. `oauth_allowed_clients` is optional, but without it
+any token the provider issued to any client is accepted. Keep this file
+readable only by the user juno runs as, since it holds the client secret.
 
 ## Listening
 
