@@ -2869,6 +2869,8 @@ def account_register_refused():
         ('alice * hunter2hunter2', 'ACCOUNT_EXISTS'),
         ('bad!name * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
         ('reserved * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
+        ('Staff-Bob * hunter2hunter2', 'BAD_ACCOUNT_NAME'),   # matches staff-*
+        ('ChanServ * hunter2hunter2', 'BAD_ACCOUNT_NAME'),    # matches *Serv
         ('carol * hunter2hunter2', 'BAD_ACCOUNT_NAME'),   # an oper block's account
         ('nickserv * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
         (f'{nick("w")} * short', 'WEAK_PASSWORD'),
@@ -2878,6 +2880,11 @@ def account_register_refused():
         _, _, ls = register(C_PORT, args)
         assert reg_reply(ls, code), f'{args}: no {code}: {ls}'
         assert not numerics(ls, '900'), f'{args}: logged in: {ls}'
+
+    # a wildcard only covers what it matches
+    act = nick('staffer')
+    _, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS', act), ls
     s = raw(C_PORT)
     sasl_start(s, 'PLAIN')
     ls = authenticate(s, f'\0nobody-here\0hunter2hunter2')

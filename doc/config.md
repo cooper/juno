@@ -540,7 +540,7 @@ they need is configured.
         register_interval     = 3600    # ...in this many seconds
         register_min_password = 8       # shortest password allowed
         register_email_required = off   # require an email address
-        register_reserved     = [ 'admin', 'root' ]   # names nobody can register
+        register_reserved     = [ 'admin', 'root', 'staff-*' ]  # names nobody can register
 
         # Optional hook which creates the account in an outside directory
         # before juno stores it.
@@ -558,9 +558,11 @@ PBKDF2-SHA256 with 600,000 iterations if `Crypt::Argon2` isn't installed),
 never the passwords themselves. Hashing happens in the Account worker, so it
 doesn't hold up the server.
 
-Besides `register_reserved`, the services' nicks (`saslserv` and `nickserv`)
-and every account listed in an [oper block](#irc-operators) are reserved, so
-nobody can register their way into oper. An account that already has a local
+`register_reserved` entries may use `*` and `?` wildcards and are matched
+without regard to case. Besides those, anything matching `*Serv`, the
+services' nicks (`saslserv` and `nickserv`) and every account listed in an
+[oper block](#irc-operators) are reserved, so nobody can pose as a service or
+register their way into oper. An account that already has a local
 password, a certificate fingerprint, or someone logged in to it can't be
 registered again. juno can't see which accounts an LDAP server or OAuth
 provider has, though: **if you use one and turn on registration, set

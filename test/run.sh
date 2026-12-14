@@ -174,7 +174,7 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" Account \
     register             = on
     register_tls_only    = off
     register_per_ip      = 1000
-    register_reserved    = [ 'reserved' ]
+    register_reserved    = [ 'reserved', 'staff-*' ]
 [ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]

@@ -39,7 +39,7 @@ use MIME::Base64;
 use IO::Async::Function;
 use Digest::SHA qw(hmac_sha256 hmac_sha256_hex);
 use Scalar::Util qw(weaken);
-use utils qw(conf broadcast ref_to_list);
+use utils qw(conf broadcast ref_to_list irc_match);
 
 our ($api, $mod, $pool, $conf, $me);
 
@@ -915,20 +915,22 @@ sub registration_cap_value {
 
 sub min_password { aconf('register_min_password') || 8 }
 
-# names nobody can register: the configured ones, the services' nicks, and
-# the accounts oper blocks give oper to.
+# names nobody can register: anything ending in "serv", the services' nicks,
+# the configured ones, and the accounts oper blocks give oper to. All of these
+# may use * and ? wildcards.
 sub is_reserved {
     my $act_name = shift;
     my @names = (
-        ref_to_list(aconf('register_reserved')),
+        '*Serv',
         conf('services', 'saslserv') || 'SaslServ',
-        conf('services', 'nickserv') || 'NickServ'
+        conf('services', 'nickserv') || 'NickServ',
+        ref_to_list(aconf('register_reserved'))
     );
     foreach my $oper_name ($conf->names_of_block('oper')) {
         my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
         push @names, ref_to_list($oper{account});
     }
-    return scalar grep { lc $_ eq $act_name } @names;
+    return irc_match($act_name, grep { defined && length } @names);
 }
 
 # true if the account is known here: a local password, a certificate, or
