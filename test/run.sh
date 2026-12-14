@@ -108,6 +108,7 @@ setup() {
     log  = 'var/log/ircd.log'
 [ users ]
     automodes = '+ix'
+    client_tag_deny = [ 'example/blocked', '+example/blocked', '-ok', 'example/blocked2', 'example/blocked' ]
 [ services ]
     nickserv = 'NickServ'
     saslserv = 'SaslServ'

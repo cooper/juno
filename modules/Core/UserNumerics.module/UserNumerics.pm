@@ -202,6 +202,7 @@ sub isp_core {
         AWAYLEN     => conf('limit', 'away'),
         NAMELEN     => conf('limit', 'realname'),
         WHOX        => $yes,
+        CLIENTTAGDENY => join(',', message::client_tag_deny()) || undef,
         MAXTARGETS  => 1                    # FIXME: (#53) needs work
       # ELIST       => 'flags'              # TODO: (#27) not implemented yet
     );

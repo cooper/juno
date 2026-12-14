@@ -105,6 +105,9 @@
     automodes = '+ix'                           # set these modes on users at connect
                                                 # the default is invisible and cloaked
 
+   #client_tag_deny = [ '*', '-typing' ]        # client-only tags (without the +) not to relay
+                                                # '*' blocks all; '-name' exempts one from '*'
+
 # Channel options
 
 [ channels ]

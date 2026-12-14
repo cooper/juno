@@ -434,6 +434,18 @@ can't match them. See [oper flags](oper_flags.md) and
         ping_freq       = 30                        # how often to send pings
         ping_timeout    = 120                       # seconds with no pong to drop user
 
+        client_tag_deny = [ '*', '-typing' ]        # client-only tags to block
+
+`client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
+relayed, by name without the `+`. `'*'` blocks all of them, and a name with a
+`-` in front exempts it from `'*'`. The example above blocks every client-only
+tag except `+typing`, and `[ 'typing' ]` would block just `+typing`. Blocked
+tags are stripped from `PRIVMSG`, `NOTICE`, and `TAGMSG`, and a `TAGMSG` from
+a local user whose tags are all blocked is dropped. The list is advertised to
+clients as `CLIENTTAGDENY` in `RPL_ISUPPORT` (without duplicates or entries
+that have no effect). Messages from other servers are filtered too, so use the
+same list on every server. By default nothing is blocked.
+
 ## Channel options
 
     [ channels ]
