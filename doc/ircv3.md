@@ -18,6 +18,7 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [invite-notify](https://ircv3.net/specs/extensions/invite-notify)
 * [multi-prefix](https://ircv3.net/specs/extensions/multi-prefix)
 * [userhost-in-names](https://ircv3.net/specs/extensions/userhost-in-names)
+* [no-implicit-names](https://ircv3.net/specs/extensions/no-implicit-names)
 * [sasl](https://ircv3.net/specs/extensions/sasl-3.2)
 * [message-ids](https://ircv3.net/specs/extensions/message-ids)
 * [labeled-response](https://ircv3.net/specs/extensions/labeled-response)

@@ -1951,6 +1951,44 @@ def whox_remote_user_idle_is_zero():
     assert b.nick in rows, rows
     assert rows[b.nick] == ['7', b.nick, '0', '0'], rows[b.nick]
 
+# --- no-implicit-names ---
+
+@test
+def no_implicit_names_on_join():
+    assert 'no-implicit-names' in CAPS, f'not advertised; LS={sorted(CAPS)}'
+    p = client('np', A, caps=[])
+    q = client('nq', A, caps=['no-implicit-names'])
+    assert q.acked == ['no-implicit-names'], f'not ACKed: {q.acked}'
+    ch = f'#nin{next(_n)}'
+
+    # without the cap, JOIN still gets 353/366
+    p.send(f'JOIN {ch}')
+    p.wait(' 366 ')
+    assert find(p.log, lambda l: cmd_of(l) == '353' and ch in l), \
+        'no 353 without the cap'
+    p.send(f'TOPIC {ch} :nin topic')
+    drain(p)
+
+    # with it, JOIN and the topic, but no 353/366
+    pos = len(q.log)
+    q.send(f'JOIN {ch}')
+    q.wait(' 332 ')
+    q.read(1.5)
+    got = q.log[pos:]
+    assert find(got, lambda l: cmd_of(l) == 'JOIN' and ch in l), \
+        f'no JOIN: {got}'
+    assert not find(got, lambda l: cmd_of(l) in ('353', '366')), \
+        f'implicit NAMES sent: {got}'
+
+    # an explicit NAMES still works
+    pos = len(q.log)
+    q.send(f'NAMES {ch}')
+    q.wait(' 366 ')
+    names = ' '.join(params_of(l)[-1] for l in q.log[pos:]
+                     if cmd_of(l) == '353')
+    listed = {n.lstrip('~&@%+') for n in names.split()}
+    assert {p.nick, q.nick} <= listed, f'NAMES listed {names!r}'
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
