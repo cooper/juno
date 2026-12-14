@@ -36,6 +36,10 @@ sub init {
         name   => 'reload',
         format => '%s %s by %s'
     ) or return;
+    $mod->register_oper_notice(
+        name   => 'reload_signal',
+        format => '%s %s by a HUP signal (./juno reload)'
+    ) or return;
 
     return 1;
 }
@@ -79,13 +83,35 @@ sub cmd_reload {
     }
 
     # Safe point - we're definitely going to reload locally
-
-    my $old_v = $ircd::VERSION;
     my $prefix = $user->is_local ? '' : "[$$me{name}] ";
+    my $info = reload_local(
+        sub { $user->server_notice($prefix.shift) },
+        $verbose, $debug_verbose
+    );
 
-    # log to user if debug.
+    gnotice($user, reload => $me->name, $info, $user->notice_info);
+    return 1;
+}
+
+# reload this server from a HUP signal, which ./juno reload sends.
+# ircd::signalhup() calls this when etc/HUP says reload.
+sub reload_by_signal {
+    my $info = reload_local();
+    gnotice(reload_signal => $me->name, $info);
+    return 1;
+}
+
+# reload the entire IRCd on this server. $say, if given, is called with each
+# line of the module summary ($verbose) and the reload log ($debug_verbose).
+# returns a description of what happened, such as 'upgraded from 13.40 to 13.41'
+sub reload_local {
+    my ($say, $verbose, $debug_verbose) = @_;
+    $say ||= sub { };
+    my $old_v = $ircd::VERSION;
+
+    # log to the caller if debug.
     my $cb;
-    $cb = $api->on(log => sub { $user->server_notice("$prefix- $_[1]") },
+    $cb = $api->on(log => sub { $say->("- $_[1]") },
         name      => 'cmd.reload',
         permanent => 1 # we will remove it manually afterward
     ) if $debug_verbose;
@@ -131,23 +157,21 @@ sub cmd_reload {
 
 
     # module summary.
-    $user->server_notice("$prefix- Module summary") if $verbose;
+    $say->("- Module summary") if $verbose;
     my $reloaded = 0;
     foreach my $old_m (@mods_loaded) {
         my $new_m = $api->get_module($old_m->name);
 
         # not loaded.
         if (!$new_m) {
-            $user->server_notice(
-                "$prefix    - NOT LOADED: $$old_m{name}{full}"
-            );
+            $say->("    - NOT LOADED: $$old_m{name}{full}");
             next;
         }
 
         # version change.
         if ($new_m->{version} > $old_m->{version}) {
-            $user->server_notice(
-                "$prefix    - Upgraded: $$new_m{name}{full} ".
+            $say->(
+                "    - Upgraded: $$new_m{name}{full} ".
                 "($$old_m{version} -> $$new_m{version})"
             ) if $verbose;
             next;
@@ -161,14 +185,10 @@ sub cmd_reload {
         foreach my $old_m (@mods_loaded) {
             next NEW if $old_m->name eq $new_m->name;
         }
-        $user->server_notice(
-            "$prefix    - Loaded: $$new_m{name}{full}"
-        ) if $verbose;
+        $say->("    - Loaded: $$new_m{name}{full}") if $verbose;
     }
 
-    $user->server_notice(
-        "$prefix    - $reloaded modules reloaded and not upgraded"
-    ) if $verbose;
+    $say->("    - $reloaded modules reloaded and not upgraded") if $verbose;
 
     # difference in version.
     my $info;
@@ -184,9 +204,8 @@ sub cmd_reload {
     # accept changes
     ircd::change_end($previous_state);
 
-    $api->delete_callback('log', $cb->{name}) if $verbose;
-    gnotice($user, reload => $me->name, $info, $user->notice_info);
-    return 1;
+    $api->delete_callback('log', $cb->{name}) if $cb;
+    return $info;
 }
 
 $mod

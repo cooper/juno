@@ -139,6 +139,7 @@ usage: ./juno [action]
     forever     run continuously
     foreverd    run continuously in debug mode
     rehash      rehash the server configuration file
+    reload      reload the server's code, like the RELOAD command
     mkpasswd    runs the password generator
     dev         various developer actions (./juno dev help)
     help        print this information
@@ -164,6 +165,10 @@ usage: ./juno [action]
 * __rehash__: Notifies the currently-running server to reload its configuration
   file.
 
+* __reload__: Notifies the currently-running server to reload its code, the
+  way `/RELOAD` does, without anyone being disconnected. Run it after updating
+  the code (see [Upgrading](#upgrading)).
+
 * __mkpasswd__: Runs the script for generating encrypted passwords for use in
   oper and connect blocks in the server configuration.
 
@@ -180,6 +185,7 @@ To upgrade an existing repository, run the following commands:
 git pull origin master
 git submodule update --init
 git checkout <desired release tag>
+./juno reload
 ```
 
 **OR** (from IRC with the Git module loaded)

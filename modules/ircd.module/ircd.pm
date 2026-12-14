@@ -1121,8 +1121,32 @@ sub rehash {
 ### SIGNALS ###
 ###############
 
-# handle a HUP
+# handle a HUP. ./juno writes what it wants to etc/HUP first: rehash (also
+# what a HUP without it means) or reload, which reloads the IRCd like RELOAD.
+# the file is removed once read.
 sub signalhup {
+    my $what = 'rehash';
+    my $file = "$::run_dir/etc/HUP";
+    if (open my $fh, '<', $file) {
+        my $line = <$fh>;
+        close $fh;
+        unlink $file;
+        $what = lc $1 if defined $line && $line =~ m/^\s*(\w+)/;
+    }
+
+    # reload happens in the event loop, not inside the signal handler. the
+    # Reload module does the work; it's loaded first if the config didn't.
+    if ($what eq 'reload') {
+        $loop->later(sub {
+            $api->load_module('Reload') if !$api->get_module('Reload');
+            my $reload = M::Reload->can('reload_by_signal');
+            return $reload->() if $reload;
+            notice(rehash => 'HUP signal (reload asked, but the Reload module could not be loaded)');
+            rehash();
+        });
+        return 1;
+    }
+
     notice(rehash => 'HUP signal');
     rehash();
 }
