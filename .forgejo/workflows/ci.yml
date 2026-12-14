@@ -1,4 +1,5 @@
-# The integration tests (test/run.sh) on every pull request and every push to main.
+# The integration tests (test/run.sh) on every pull request and every push to
+# main. A push to main that passes them is then deployed (.forgejo/deploy.sh).
 # Runs on a self-hosted macOS runner in host mode; the dependencies from cpanfile are
 # installed once into the runner's cache and reused.
 name: ci
@@ -42,3 +43,28 @@ jobs:
 
       - name: Integration tests
         run: sh test/run.sh
+
+  # every push to main that passes the tests goes live, through the deployment
+  # service at the DEPLOY_URL secret
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-ci
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          AUTH: "Authorization: token ${{ github.token }}"
+        run: |
+          git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git -c http.extraHeader="$AUTH" fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q -f FETCH_HEAD
+
+      - name: Deploy
+        env:
+          DEPLOY_URL: ${{ secrets.DEPLOY_URL }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: sh .forgejo/deploy.sh
