@@ -621,6 +621,13 @@ If this mode is enabled, the channel and all of its metadata will be retained
 even after the last user leaves. Normally channels are fully disposed of when
 their names list becomes empty, but this mode prevents that from happening.
 
+Permanent channels are also kept in the database (in the `permanent_channels`
+table), so they come back when the server restarts, even with no one in them.
+What is kept is the channel's time, its modes (but not who had status), with
+who set each ban or other list entry and when, and its topic. A channel stops
+being kept when it loses +P. A stored mode whose module isn't loaded when the
+server starts is left off until the next change to that channel.
+
 This mode can only be set by IRC operators with the
 [`set_permanent`](oper_flags.md#set_permanent) flag.
 

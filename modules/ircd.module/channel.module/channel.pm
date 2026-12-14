@@ -244,6 +244,7 @@ sub set_time {
     L("warning: setting time to a newer time! $$channel{time} -> $time")
         if $time > $channel->{time};
     $channel->{time} = $time;
+    $channel->fire('time_changed');
 }
 
 # ->handle_modes()
@@ -400,6 +401,7 @@ sub handle_modes {
         $changes->push_stated_mode($state, $name => $param);
     }
 
+    $channel->fire(modes_changed => $changes) if $changes->count;
     return $changes;
 }
 
@@ -1347,17 +1349,19 @@ sub do_topic_local {
     # no length, so unsetting.
     if (!length $topic) {
         delete $channel->{topic};
-        return 1;
     }
 
     # set a new topic.
-    $channel->{topic} = {
-        setby  => $setby,
-        time   => $time,
-        topic  => $topic,
-        source => $source->server->id
-    };
+    else {
+        $channel->{topic} = {
+            setby  => $setby,
+            time   => $time,
+            topic  => $topic,
+            source => $source->server->id
+        };
+    }
 
+    $channel->fire('topic_changed');
     return 1;
 }
 

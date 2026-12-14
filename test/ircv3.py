@@ -3003,6 +3003,80 @@ def reload_by_hup_signal():
     assert alive(client('rm', A, caps=[])), 'no new connections after the reload'
     assert not re.search(r'uncaught exception|DIE:', log), log[-800:]
 
+# kill c.test without letting it shut down, start it again in the same
+# directory, and wait until it takes clients
+def restart_c():
+    import signal, subprocess, atexit
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    with open(os.path.join(run, 'etc', 'juno.pid')) as f:
+        pid = int(f.read().strip())
+    os.kill(pid, signal.SIGKILL)
+    time.sleep(1)
+    with open(os.path.join(run, 'out.log'), 'ab') as out:
+        p = subprocess.Popen(['perl', 'bin/ircd', run, 'NOFORK'], cwd=run,
+                             stdout=out, stderr=subprocess.STDOUT)
+    atexit.register(p.kill)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        try:
+            if alive(client('rs', C_PORT, caps=[])):
+                return
+        except Exception:
+            time.sleep(0.5)
+    raise AssertionError('c.test did not come back after the restart')
+
+@test
+def permanent_channel_survives_restart():
+    # a permanent channel comes back after a restart, empty, with its time,
+    # modes, list entries and topic. one that stopped being permanent doesn't.
+    need_c()
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    o = oper('pc', C_PORT)
+    o.send('JOIN #kept')
+    o.wait(' 366 ')
+    o.send('MODE #kept +Pkl sekrit 20')
+    o.wait(' MODE #kept ')
+    o.send('MODE #kept +b bad!*@*')
+    o.wait(' MODE #kept ')
+    o.send('TOPIC #kept :kept across restarts')
+    o.wait(' TOPIC #kept ')
+    o.send('MODE #kept')
+    created = wait_for(o, lambda l: ' 329 ' in l).split()[-1]
+    o.send('JOIN #gone')
+    o.wait(' 366 ')
+    o.send('MODE #gone +P')
+    o.wait(' MODE #gone ')
+    o.send('MODE #gone -P')
+    o.wait(' MODE #gone ')
+    o.send('PART #kept')
+    o.send('PART #gone')
+    o.wait(' PART #gone')
+    o.sock.close()
+
+    restart_c()
+
+    c = client('pj', C_PORT, caps=[])
+    def reply(cmd, until):
+        mark = len(c.log)
+        c.send(cmd)
+        c.wait(until)
+        return {l.split()[1]: l for l in c.log[mark:]}
+    got = reply('JOIN #kept sekrit', ' 366 ')
+    assert got.get('332', '').endswith(':kept across restarts'), f'topic: {got}'
+    assert got['353'].split(':')[-1].split() == [c.nick], f'names: {got}'
+    got = reply('MODE #kept', ' 329 ')
+    modes = got['324'].split()
+    assert set('Pkl') <= set(modes[4]) and 'sekrit' in modes and '20' in modes, \
+        f'modes: {modes}'
+    assert got['329'].split()[-1] == created, 'channel time changed'
+    ban = reply('MODE #kept +b', ' 368 ')['367'].split()
+    assert ban[4] == 'bad!*@*' and ban[5].startswith(o.nick + '!'), f'ban: {ban}'
+
+    reply('JOIN #gone', ' 366 ')
+    modes = reply('MODE #gone', ' 329 ')['324'].split()
+    assert 'P' not in modes[4], f'#gone came back: {modes}'
+
 @test
 def reload_keeps_accounts():
     # c.test runs Account, the SASL agent. reloading it in place must leave

@@ -163,7 +163,9 @@ setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
 
 # c.test isn't linked to the others. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
-setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" Account \
+# it also keeps permanent channels, which a test restarts it to check.
+setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
+    Channel::Permanent' \
 "[ accounts ]
     ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'
     ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=test'
