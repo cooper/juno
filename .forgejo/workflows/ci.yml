@@ -1,0 +1,44 @@
+# The integration tests (test/run.sh) on every pull request and every push to main.
+# Runs on a self-hosted macOS runner in host mode; the dependencies from cpanfile are
+# installed once into the runner's cache and reused.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-ci
+    timeout-minutes: 30
+    steps:
+      # the token goes only to the fetch from this server; the submodules come from
+      # their own public repositories without it
+      - name: Check out
+        env:
+          AUTH: "Authorization: token ${{ github.token }}"
+        run: |
+          git init -q .
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git -c http.extraHeader="$AUTH" fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q -f FETCH_HEAD
+          git clean -qffdx
+          git submodule sync -q
+          git submodule update -q --init --force
+          git log -1 --format='%h %s'
+
+      # Net::SSLeay doesn't build against OpenSSL 4 yet, so it's pointed at OpenSSL 3
+      - name: Install the Perl modules
+        run: |
+          deps="$HOME/.cache/juno-perl"
+          if command -v brew >/dev/null && brew --prefix openssl@3 >/dev/null 2>&1; then
+            export OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          cpanm -q --notest -L "$deps" --installdeps .
+          ln -sfn "$deps" local
+
+      - name: Integration tests
+        run: sh test/run.sh
