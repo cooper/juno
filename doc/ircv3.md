@@ -5,6 +5,7 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [capability negotiation](https://ircv3.net/specs/extensions/capability-negotiation)
 * [cap-notify](https://ircv3.net/specs/extensions/capability-negotiation#cap-notify)
 * [monitor](https://ircv3.net/specs/extensions/monitor)
+    * [extended-monitor](https://ircv3.net/specs/extensions/extended-monitor)
 * [message-tags](https://ircv3.net/specs/extensions/message-tags),
   including `TAGMSG` and client-only tags
 * [batch](https://ircv3.net/specs/extensions/batch)

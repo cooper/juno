@@ -2017,6 +2017,94 @@ def whox_remote_user_idle_is_zero():
     assert b.nick in rows, rows
     assert rows[b.nick] == ['7', b.nick, '0', '0'], rows[b.nick]
 
+# --- extended-monitor ---
+
+EM_CAPS = ['extended-monitor', 'away-notify', 'account-notify', 'chghost',
+           'setname']
+
+# lines from nick with one of the given commands
+def from_nick(lines, nick, *cmds):
+    return find(lines, lambda l: cmd_of(l) in cmds and
+                strip_tags(l).startswith(f':{nick}!'))
+
+@test
+def extended_monitor_notifications():
+    assert 'extended-monitor' in CAPS, f'extended-monitor not offered: {CAPS}'
+    t = client('et', A, caps=['setname'])
+    r = client('er', B, caps=[])
+    w = client('ew', A, caps=EM_CAPS)                       # gets everything
+    p = client('ep', A, caps=EM_CAPS[1:])                   # no extended-monitor
+    n = client('en', A, caps=['extended-monitor'])          # no notify caps
+    for c in (w, p, n):
+        c.send(f'MONITOR + {t.nick},{r.nick}')
+    drain(w, p, n)
+    cmds = ('AWAY', 'ACCOUNT', 'CHGHOST', 'SETNAME', 'QUIT', 'JOIN')
+
+    t.send('AWAY :gone')
+    lw, lp, ln = drain(w, p, n)
+    away = from_nick(lw, t.nick, 'AWAY')
+    assert away and params_of(away[0]) == ['gone'], f'no AWAY: {lw}'
+    assert not from_nick(lp, t.nick, *cmds), f'watcher without the cap: {lp}'
+    assert not from_nick(ln, t.nick, *cmds), f'watcher without away-notify: {ln}'
+
+    t.send('AWAY')
+    lw = drain(w)[0]
+    away = from_nick(lw, t.nick, 'AWAY')
+    assert away and params_of(away[0]) == [], f'no AWAY on return: {lw}'
+
+    t.send('SETNAME :Watched Name')
+    lw = drain(w)[0]
+    assert from_nick(lw, t.nick, 'SETNAME'), f'no SETNAME: {lw}'
+
+    t.send(f'MODE {t.nick} -x')                             # +x on connect
+    lw, lp = drain(w, p)
+    chg = from_nick(lw, t.nick, 'CHGHOST')
+    assert len(chg) == 1, f'no CHGHOST: {lw}'
+    assert not from_nick(lw, t.nick, 'QUIT', 'JOIN'), f'host change emulated: {lw}'
+    assert not from_nick(lp, t.nick, *cmds), f'watcher without the cap: {lp}'
+
+    r.send('AWAY :far away')
+    lw = drain(w, t=1.2)[0]
+    away = from_nick(lw, r.nick, 'AWAY')
+    assert away and params_of(away[0]) == ['far away'], f'remote target: {lw}'
+
+    w.send(f'MONITOR - {t.nick}')
+    w.read(0.3)
+    t.send('AWAY :again')
+    lw = drain(w)[0]
+    assert not from_nick(lw, t.nick, *cmds), f'removed watcher still told: {lw}'
+
+@test
+def extended_monitor_once_with_shared_channel():
+    t = client('es', A, caps=[])
+    w = client('ex', A, caps=EM_CAPS)
+    join(f'#em{next(_n)}', t, w)
+    w.send(f'MONITOR + {t.nick}')
+    w.read(0.5)
+    t.send('AWAY :here and there')
+    lw = drain(w)[0]
+    assert len(from_nick(lw, t.nick, 'AWAY')) == 1, f'not exactly one AWAY: {lw}'
+
+@test
+def extended_monitor_account():
+    t = client('ea', A, caps=[])
+    w = client('ey', A, caps=EM_CAPS)
+    w.send(f'MONITOR + {t.nick}')
+    w.read(0.5)
+    f = Fake()
+    try:
+        uid = f.uid(t.nick)
+        f.send(f':9 SASLSET a.test {uid} * * * emacct')
+        lw = drain(w)[0]
+        acct = from_nick(lw, t.nick, 'ACCOUNT')
+        assert acct and params_of(acct[0]) == ['emacct'], f'no login: {lw}'
+        f.send(f':9 SASLSET a.test {uid} * * * *')
+        lw = drain(w)[0]
+        acct = from_nick(lw, t.nick, 'ACCOUNT')
+        assert acct and params_of(acct[0]) == ['*'], f'no logout: {lw}'
+    finally:
+        f.close()
+
 # --- Account: built-in services on c.test ---
 #
 # c.test isn't linked to a.test or b.test. It loads Account, which makes it

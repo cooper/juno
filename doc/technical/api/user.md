@@ -706,7 +706,12 @@ $user->send_to_channels('NICK steve');
 
 * __$line__ - line of data WITHOUT a suffixing newline and carriage return.
 * __%opts__ - _optional_, a hash of options to pass to the underlying
-`sendfrom_to_many_with_opts()` function.
+`sendfrom_to_many_with_opts()` function. In addition:
+    * __monitor__ - if true, the `extended_monitor` event is fired on the user
+      with an array reference, to which handlers may add more local users to
+      send to. The Monitor module adds the users monitoring this user who have
+      the `extended-monitor` capability. They are subject to the same options,
+      such as `cap`, and receive the message at most once.
 
 ### $user->do_setname($new_real)
 

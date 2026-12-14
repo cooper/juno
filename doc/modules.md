@@ -933,6 +933,14 @@ This implementation complies with the
 The size of the monitor list is limited by the `max_monitor` option of the
 user's connection class, which is advertised as `MONITOR` in `RPL_ISUPPORT`.
 
+It also provides the
+[IRCv3 extended-monitor](https://ircv3.net/specs/extensions/extended-monitor)
+capability. Clients with `extended-monitor` receive `AWAY`, `ACCOUNT`,
+`CHGHOST` and `SETNAME` for the nicknames they monitor, even without a channel
+in common, as long as they also have `away-notify`, `account-notify`, `chghost`
+or `setname` respectively. A client that also shares a channel with the user
+is only told once.
+
 The module adds one command, MONITOR, which itself has a number of subcommands.
 
 **`MONITOR +`** adds one or more nicknames to the monitor list.
