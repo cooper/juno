@@ -252,7 +252,8 @@ $channel->handle_modes($me, $modes, 1); # internally sets +no $user
 
 Returns [modes](modes.md) that were actually changed. Depending on permissions
 and parameter normalization among other factors, this may not be equivalent to
-the input modes.
+the input modes. If anything changed, the channel fires `modes_changed` with
+those modes.
 
 ### $channel->handle_mode_string($perspective, $source, $mode_str, $force, $over_protocol)
 
@@ -660,7 +661,7 @@ This is used by the `MODE` command.
 
 ### $channel->set_time($ts)
 
-Sets the channel TS at the lowest level.
+Sets the channel TS at the lowest level, then fires `time_changed`.
 
 ### $channel->take_lower_time($ts, $ignore_modes)
 
@@ -827,7 +828,7 @@ the metadata associated with it.
 
 ### $channel->do_topic_local
 
-Local version.
+Local version. When the topic changes, the channel fires `topic_changed`.
 
 ### $channel->do_kick($user, $source, $reason)
 
