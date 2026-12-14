@@ -617,10 +617,22 @@ client protocol.
 
             host = ['*@*']
 
-        # The password and encryption for it
+        # The password and encryption for it (optional if account is present).
+        # Without them, the block can't be used with the OPER command.
 
             password   = '13fbd79c3d390e5d6585a21e11ff5ec1970cff0c'
             encryption = 'sha1'
+
+        # Accounts (optional).
+        # Local users who log in to one of these accounts are opered with this
+        # block, as if they had used OPER, so they need no oper password. This
+        # works however they log in: SASL while connecting, SASL again later,
+        # or a login from services or another server. The host option still
+        # applies. Account names are case-insensitive. Logging out doesn't
+        # remove oper status. If more than one block lists the account, the
+        # first by name is used.
+
+            account = ['alice']
 
         # Flags (optional).
         # Oper flags which are specific to this oper. These will be granted in

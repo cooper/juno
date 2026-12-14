@@ -621,31 +621,7 @@ sub oper {
         return;
     }
 
-    # flags in their own oper block.
-    my @privs = ref_to_list($oper{flags});
-    my @notis = ref_to_list($oper{notices});
-        
-    # flags from oper class
-    push @privs, connection::class_flags($oper{class}, 'priv');
-    push @notis, connection::class_flags($oper{class}, 'noti');
-
-    # add the flags
-    @privs = $user->add_flags(@privs);
-    $user->add_notices(@notis);
-    $user->update_flags;
-
-    # no privileges and no notices
-    $user->numeric("Oper '$oper_name' has no privileges")
-        if !@privs && !@notis;
-
-    # the last-opered-as name.
-    # this should NOT be used to check if a user is an IRCop.
-    $user->{oper} = $oper_name;
-
-    # tell other servers
-    broadcast(oper => $user, @privs) if @privs;
-
-    return 1;
+    return $user->do_oper($oper_name);
 }
 
 # default callbacks for whois_query.

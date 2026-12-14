@@ -27,10 +27,10 @@ use List::Util   'first';
 use Scalar::Util 'blessed';
 use utils qw(
     v notice col conf irc_time cut_to_limit irc_lc
-    simplify ref_to_list broadcast
+    simplify ref_to_list broadcast match
 );
 
-our ($api, $mod, $pool, $me);
+our ($api, $mod, $pool, $me, $conf);
 
 #########################
 ### LOW-LEVEL METHODS ###
@@ -222,6 +222,78 @@ sub add_notices {
         next if $user->has_notice($flag);
         push @{ $user->{notice_flags} ||= [] }, $flag;
     }
+}
+
+# ->do_oper($oper_name)
+#
+# opers a local user with an oper block, as a successful OPER does: the flags
+# and notices of the block and its class are added, and other servers are told.
+# checking the password and hosts is up to the caller.
+#
+sub do_oper {
+    &_check_local or return;
+    my ($user, $oper_name) = @_;
+    my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
+
+    # flags in their own oper block.
+    my @privs = ref_to_list($oper{flags});
+    my @notis = ref_to_list($oper{notices});
+
+    # flags from oper class
+    push @privs, connection::class_flags($oper{class}, 'priv');
+    push @notis, connection::class_flags($oper{class}, 'noti');
+
+    # add the flags
+    @privs = $user->add_flags(@privs);
+    $user->add_notices(@notis);
+    $user->update_flags;
+
+    # no privileges and no notices
+    $user->numeric("Oper '$oper_name' has no privileges")
+        if !@privs && !@notis;
+
+    # the last-opered-as name.
+    # this should NOT be used to check if a user is an IRCop.
+    $user->{oper} = $oper_name;
+
+    # tell other servers
+    broadcast(oper => $user, @privs) if @privs;
+
+    return 1;
+}
+
+# ->oper_by_account()
+#
+# opers a local user who is logged in to an account listed in an oper block's
+# account option, if the user matches the block's hosts. account names compare
+# case-insensitively. if several blocks qualify, the first by name is used.
+#
+# returns the oper name, or nothing if the user wasn't opered.
+#
+sub oper_by_account {
+    &_check_local or return;
+    my $user = shift;
+    my $act_name = $user->{account} ? lc $user->{account}{name} : return;
+
+    foreach my $oper_name (sort $conf->names_of_block('oper')) {
+        my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
+
+        # the account must be listed.
+        next unless first { lc $_ eq $act_name } ref_to_list($oper{account});
+
+        # oper is limited to specific host(s).
+        if (defined $oper{host}) {
+            my @hosts = ref_to_list($oper{host});
+            next unless first { match($user, $_) } @hosts;
+        }
+
+        $user->do_oper($oper_name) or return;
+        notice(user_opered_account =>
+            $user->notice_info, $oper_name, $user->{account}{name});
+        return $oper_name;
+    }
+
+    return;
 }
 
 #===============#
@@ -687,6 +759,11 @@ sub do_login_local {
         if $user->is_local && !$no_num;
 
     notice(user_logged_in => $user->notice_info, $act_name);
+
+    # the account may make a local user an oper. one still registering is
+    # opered once it has been welcomed.
+    $user->oper_by_account if $user->is_local && $user->{init_complete};
+
     return 1;
 }
 
@@ -1254,8 +1331,12 @@ sub _new_connection {
     $user->sendfrom($user->name, "MODE $$user{nick} :".$user->mode_string);
     $user->numeric(RPL_HOSTHIDDEN => $user->{cloak})
         if $user->{cloak} ne $user->{host};
+    $user->{init_complete} = 1;
 
-    return $user->{init_complete} = 1;
+    # a user who logged in while registering (SASL) may be opered by account.
+    $user->oper_by_account if $user->{account};
+
+    return 1;
 }
 
 sub _handle_with_opts {

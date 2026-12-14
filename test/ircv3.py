@@ -2292,6 +2292,8 @@ LONG_PASSWORD = 'x' * 320          # base64 of the PLAIN message is > 400
 LDAP_ACCOUNTS = {
     'uid=alice,ou=people,dc=example,dc=test': 'app-password-1',
     'uid=bob,ou=people,dc=example,dc=test':   'app-password-2',
+    'uid=carol,ou=people,dc=example,dc=test': 'app-password-3',
+    'uid=dave,ou=people,dc=example,dc=test':  'app-password-4',
     'uid=longpw,ou=people,dc=example,dc=test': LONG_PASSWORD,
 }
 LDAP_BINDS = []                     # DNs juno bound as
@@ -2534,6 +2536,101 @@ def c_alice(base='cm', caps=('sasl',)):
     c.send('AUTHENTICATE ' + b64('\0alice\0app-password-1'))
     c.wait(' 903 ')
     return c
+
+# --- oper by account ---
+#
+# on c.test, the byaccount block lists CAROL (to check case), with no password.
+# the elsewhere block lists dave, but only from a host test clients don't have.
+
+# register on c.test, logged in with SASL PLAIN while registering. returns the
+# socket, the client's nick and what it got once registered.
+def c_register_as(act, password):
+    s, ls = c_sasl('PLAIN')
+    ls = authenticate(s, f'\0{act}\0{password}')
+    assert numerics(ls, '903'), f'{act}: no RPL_SASLSUCCESS: {ls}'
+    s.sendall(b'CAP END\r\n')
+    ls = raw_read(s, 2)
+    assert numerics(ls, '001'), f'{act}: not registered: {ls}'
+    return s, params_of(numerics(ls, '001')[0])[0], ls
+
+@test
+def oper_by_account_at_registration():
+    need_c()
+    s, me, ls = c_register_as('carol', 'app-password-3')
+    got = numerics(ls, '381')
+    assert got, f'no RPL_YOUREOPER: {ls}'
+    assert ls.index(got[0]) > ls.index(numerics(ls, '001')[0]), \
+        f'opered before the welcome: {ls}'
+    assert find(ls, lambda l: cmd_of(l) == 'MODE' and params_of(l)[0] == me
+                and 'o' in params_of(l)[1]), f'no +o: {ls}'
+    w = C(nick('ow'), C_PORT)
+    assert whois_oper(w, me), 'not an IRC operator in WHOIS'
+
+@test
+def oper_by_account_on_reauthentication():
+    need_c()
+    c = C(nick('or'), C_PORT, caps=['sasl'])
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0bob\0app-password-2'))
+    c.wait(' 903 ')
+    assert not find(c.read(1), lambda l: ' 381 ' in l), \
+        f'opered as bob: {c.log}'
+
+    mark = len(c.log)
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0carol\0app-password-3'))
+    c.wait(' 903 ')
+    c.read(0.5)
+    assert find(c.log[mark:], lambda l: ' 381 ' in l), \
+        f'not opered: {c.log[mark:]}'
+    assert find(c.log[mark:], umode(c, '+o')), f'no +o: {c.log[mark:]}'
+
+    # switching to an unlisted account doesn't deoper
+    mark = len(c.log)
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64('\0bob\0app-password-2'))
+    c.wait(' 903 ')
+    c.read(1)
+    assert not find(c.log[mark:], umode(c, '-o')), f'deopered: {c.log[mark:]}'
+    w = C(nick('ow'), C_PORT)
+    assert whois_oper(w, c.nick), 'not an IRC operator after switching accounts'
+
+@test
+def oper_by_account_not_for_unlisted_account():
+    need_c()
+    s, me, ls = c_register_as('bob', 'app-password-2')
+    ls += raw_read(s, 1)
+    assert not numerics(ls, '381'), f'opered: {ls}'
+    w = C(nick('ow'), C_PORT)
+    assert not whois_oper(w, me), 'an IRC operator in WHOIS'
+
+@test
+def oper_by_account_not_from_other_host():
+    need_c()
+    s, me, ls = c_register_as('dave', 'app-password-4')
+    ls += raw_read(s, 1)
+    assert not numerics(ls, '381'), f'opered from a host not listed: {ls}'
+    w = C(nick('ow'), C_PORT)
+    assert not whois_oper(w, me), 'an IRC operator in WHOIS'
+
+@test
+def oper_by_account_block_refuses_oper():
+    need_c()
+    c = C(nick('oo'), C_PORT)
+    c.send('OPER byaccount anything')
+    l = wait_for(c, lambda l: ' 491 ' in l or ' 381 ' in l)
+    assert l and ' 491 ' in l, f'OPER with an account-only block: {c.log[-5:]}'
+    assert not find(c.read(1), lambda l: ' 381 ' in l), c.log[-5:]
+
+@test
+def oper_by_account_password_block_still_works():
+    need_c()
+    c = C(nick('op'), C_PORT)
+    c.send('OPER admin test')
+    assert wait_for(c, lambda l: ' 381 ' in l), f'OPER admin failed: {c.log[-5:]}'
 
 ACCT_FP = hashlib.sha256(b'a test certificate').hexdigest()
 

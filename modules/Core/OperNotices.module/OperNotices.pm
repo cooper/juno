@@ -28,6 +28,7 @@ our %oper_notices = (
     new_user                => '%s [%s] {%s}',
     user_quit               => '%s [%s] from %s (%s)',
     user_opered             => '%s gained flags on %s: %s',
+    user_opered_account     => '%s opered as %s by logging in to account %s',
     user_deopered           => '%s is no longer an IRC operator',
     user_killed             => '%s killed by %s (%s)',
     user_nick_change        => '%s is now known as %s',

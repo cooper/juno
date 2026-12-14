@@ -165,7 +165,17 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" Account \
     oauth_introspect_url = 'http://127.0.0.1:$OAUTH_PORT/oauth2/token/introspect'
     oauth_client_id      = 'juno'
     oauth_client_secret  = 'juno-secret'
-    oauth_allowed_clients = [ 'juno', 'webapp' ]"
+    oauth_allowed_clients = [ 'juno', 'webapp' ]
+[ oper: byaccount ]
+    class   = 'netadmin'
+    host    = [ '*@*' ]
+    account = [ 'CAROL' ]
+    flags   = [ 'all' ]
+[ oper: elsewhere ]
+    class   = 'netadmin'
+    host    = [ '*@host.example' ]
+    account = [ 'dave' ]
+    flags   = [ 'all' ]"
 
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
