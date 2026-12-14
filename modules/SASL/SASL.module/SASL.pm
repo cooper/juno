@@ -183,6 +183,12 @@ sub rcmd_authenticate {
         $pool->reserve_uid($uid, $conn);
     }
 
+    # the agent is our own (the Account module provides built-in services),
+    # so there is nothing to forward.
+    if ($saslserv->{account_agent}) {
+        return M::Account::local_authenticate($conn, $arg);
+    }
+
     # find this connection's SASL agent server. sasl_agent is stored only after
     # the SASL S request has been sent to the SASL agent.
     my $agent = is_valid_agent($pool->lookup_user($conn->{sasl_agent}));
@@ -257,6 +263,11 @@ sub abort_sasl {
     # find the SASL agent. if no SASL agent is set, that's fine.
     # that means abort_sasl() was called before even determining it.
     my $agent = $pool->lookup_user($conn->{sasl_agent}) or return;
+
+    # our own agent. just forget the exchange.
+    if ($agent->{account_agent}) {
+        return M::Account::local_abort($conn);
+    }
 
     # tell the agent that the user aborted the exchange.
     $agent->forward(sasl_done =>
