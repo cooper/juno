@@ -7,7 +7,9 @@
       "bases" : [
          "AddUser",
          "UserCommands",
-         "UserNumerics"
+         "UserNumerics",
+         "RegistrationCommands",
+         "Capabilities"
       ],
       "modules" : [
          "SASL"

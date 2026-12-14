@@ -226,18 +226,18 @@ SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
 ## Account
 
 The **Account** module makes juno its own SASL agent, so the network needs no
-separate services for logging in. Accounts aren't stored in juno. They live in
-an identity provider, so people log in to IRC with the same account as
-everything else, and nobody keeps an IRC password.
-juno only checks credentials against the provider:
+separate services for logging in. An account can have a local password, stored
+by juno as a slow hash; it can live in an identity provider, so people log in to
+IRC with the same account as everything else; or both. With no provider
+configured at all, local passwords are all it needs.
 
 Mechanism       | Checked by
 --------------- | -----------------------------------------------------------
-`PLAIN`         | an LDAP simple bind as the account. With a provider that supports per-application passwords, use one of those, so the account's real credentials never touch IRC.
+`PLAIN`         | the account's local password, then, if `ldap_url` is set, an LDAP simple bind as the account. With a provider that supports per-application passwords, use one of those, so the account's real credentials never touch IRC.
 `OAUTHBEARER`   | [RFC 7628](https://www.rfc-editor.org/rfc/rfc7628). The bearer token is checked with the provider's token introspection endpoint ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), so a client that already has a token from the provider logs in without a password.
 `EXTERNAL`      | the TLS client certificate's fingerprint, if the account has added it with `CERTFP`.
 
-Only the mechanisms that are configured are offered, and they become the value
+`PLAIN` is always offered; the others only if they're configured. They become the value
 of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
 each password, which the provider doesn't hand out.
 
@@ -264,6 +264,42 @@ Lists, adds or removes the TLS certificate fingerprints that log in to your
 account with `EXTERNAL`. Without a fingerprint, `ADD` adds the certificate
 you're connected with. You must be logged in. Fingerprints are kept on the
 server running Account.
+
+### Registration
+
+With `register = on`, people can create accounts from IRC. Clients that support
+[`draft/account-registration`](https://ircv3.net/specs/extensions/account-registration)
+see the capability, with the value
+`before-connect,custom-account-name,min-password-length=8` (plus
+`email-required` if configured), and use:
+
+```
+REGISTER {<account> | *} {<email> | *} <password>
+```
+`*` for the account means the current nick. It works before or after
+connection registration. On success the reply is `REGISTER SUCCESS`, and the
+client is logged in just as with SASL, so oper-by-account and everything else
+that keys off the account applies right away. Failures are the spec's
+`FAIL REGISTER` codes. Registrations complete immediately, so `VERIFY` always
+answers `FAIL VERIFY INVALID_CODE`.
+
+Other clients can message **NickServ**, a virtual user juno creates (named by
+`nickserv` in `[ services ]`) when no one else has the nick:
+
+```
+/msg NickServ REGISTER <password> [email]
+/msg NickServ SET PASSWORD <password>
+```
+`REGISTER` registers an account named for your nick and logs you in.
+`SET PASSWORD` sets the local password of the account you're logged in to.
+For an account that lives in LDAP, that adds a local IRC password alongside
+the directory one; both work.
+
+Registration only works over TLS unless `register_tls_only` is off, once per
+connection, and a limited number of times per IP address. With `register_url`
+set, each registration is first sent to a hook which can create the account
+in an outside directory, or refuse it; see
+[registration hook](config.md#registration-hook).
 
 See [`[ accounts ]`](config.md#accounts) for the configuration.
 

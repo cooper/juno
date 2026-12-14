@@ -145,6 +145,9 @@
 #    oauth_client_id      = 'juno'
 #    oauth_client_secret  = 'the client secret'
 #    oauth_allowed_clients = [ 'juno' ]
+#    register             = on
+#    register_url         = 'https://127.0.0.1:9450/register'
+#    register_secret      = 'the hook secret'
 
 
 # IPv4 listen

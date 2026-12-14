@@ -2280,7 +2280,7 @@ def extended_monitor_account():
 # that's a fake LDAP server (PLAIN binds) and a fake OAuth 2.0 token
 # introspection endpoint (OAUTHBEARER), both run by these tests.
 
-import base64, json, threading, http.server, socketserver
+import base64, json, hmac, threading, http.server, socketserver
 
 C_PORT = int(os.environ.get('JUNO_TEST_C') or 0)
 C_TS6 = int(os.environ.get('JUNO_TEST_C_TS6') or 0)
@@ -2750,6 +2750,226 @@ def account_jelp_remote_plain():
         f.close()
 
 # --- RELOAD BY SIGNAL (last: it reloads the first server) ---
+
+# --- account registration ---
+#
+# c.test allows registration without TLS, and has LDAP. d.test has no identity
+# provider: only local passwords, registered through a fake hook, over TLS.
+
+D_PORT = int(os.environ.get('JUNO_TEST_D') or 0)
+D_SSL = int(os.environ.get('JUNO_TEST_D_SSL') or 0)
+HOOK_PORT = int(os.environ.get('JUNO_TEST_HOOK') or 0)
+HOOK_CALLS = []                     # (body, signature ok) the hook received
+
+class FakeHook(http.server.BaseHTTPRequestHandler):
+    def log_message(s, *a):
+        pass
+
+    def answer(s, status, obj):
+        body = json.dumps(obj).encode()
+        s.send_response(status)
+        s.send_header('Content-Type', 'application/json')
+        s.send_header('Content-Length', str(len(body)))
+        s.end_headers()
+        s.wfile.write(body)
+
+    def do_POST(s):
+        n = int(s.headers.get('Content-Length') or 0)
+        raw_body = s.rfile.read(n)
+        want = 'sha256=' + hmac.new(b'hook-secret', raw_body, hashlib.sha256).hexdigest()
+        good = hmac.compare_digest(s.headers.get('X-Juno-Signature', ''), want)
+        info = json.loads(raw_body)
+        HOOK_CALLS.append((info, good))
+        if s.path != '/register' or not good:
+            return s.answer(401, {'ok': False, 'code': 'TEMPORARILY_UNAVAILABLE'})
+        act = info.get('account', '')
+        if act.startswith('taken'):
+            return s.answer(200, {'ok': False, 'code': 'ACCOUNT_EXISTS',
+                                  'message': 'That name is taken in the directory'})
+        if act.startswith('slow'):
+            time.sleep(4)
+        s.answer(200, {'ok': True,
+                       'message': 'Finish setting up at https://example.org/welcome'})
+
+if D_PORT:
+    serve(http.server.ThreadingHTTPServer(('127.0.0.1', HOOK_PORT), FakeHook))
+
+def tls(port):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    s = ctx.wrap_socket(socket.create_connection(('127.0.0.1', port)))
+    s.settimeout(0.2)
+    return s
+
+# a connection that registers an account before connection registration.
+# returns the socket, its nick and what REGISTER got back.
+def register(port, args, base='rg', sock=None, t=2):
+    s = sock or raw(port)
+    n = nick(base)
+    s.sendall(f'CAP LS 302\r\nNICK {n}\r\nUSER u 0 * :r\r\n'
+              'CAP REQ :draft/account-registration\r\n'.encode())
+    raw_read(s, 0.8)
+    s.sendall(f'REGISTER {args}\r\n'.encode())
+    return s, n, raw_read(s, t)
+
+def reg_reply(ls, *what):
+    return find(ls, lambda l: cmd_of(l) in ('REGISTER', 'FAIL') and
+                all(w in params_of(l) for w in what))
+
+# PLAIN on a fresh connection
+def plain_ok(port, act, password):
+    s = raw(port)
+    sasl_start(s, 'PLAIN')
+    return bool(numerics(authenticate(s, f'\0{act}\0{password}'), '903'))
+
+@test
+def account_register_capability():
+    need_c()
+    s = raw(C_PORT)
+    s.sendall(b'CAP LS 302\r\n')
+    ls = raw_read(s, 1)
+    assert find(ls, lambda l: 'draft/account-registration=before-connect,'
+                'custom-account-name,min-password-length=8' in l), ls
+
+    # before connect, named for the nick, then logged in once registered
+    s, n, ls = register(C_PORT, '* * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS', n), f'no REGISTER SUCCESS: {ls}'
+    assert find(numerics(ls, '900'), lambda l: params_of(l)[2] == n), ls
+    s.sendall(b'CAP END\r\n')
+    ls = raw_read(s, 1.5)
+    s.sendall(f'WHOIS {n}\r\n'.encode())
+    ls = raw_read(s, 1)
+    assert find(numerics(ls, '330'), lambda l: params_of(l)[2] == n), ls
+    assert plain_ok(C_PORT, n, 'hunter2hunter2'), 'PLAIN with the new password'
+    assert not plain_ok(C_PORT, n, 'hunter3hunter3'), 'PLAIN with a wrong password'
+
+    # after connect, with a custom name and an email
+    c = client('ra', C_PORT, caps=['draft/account-registration'])
+    act = nick('custom')
+    c.send(f'REGISTER {act} someone@example.org correct-horse')
+    c.wait(' 900 ')
+    assert find(c.log, lambda l: 'REGISTER SUCCESS' in l and params_of(l)[1] == act), \
+        c.log[-5:]
+    assert plain_ok(C_PORT, act, 'correct-horse')
+
+    # one per connection: it's logged in now
+    c.send(f'REGISTER {nick("again")} * correct-horse')
+    l = c.wait('FAIL REGISTER')
+    assert 'ALREADY_AUTHENTICATED' in l, l
+
+@test
+def account_register_refused():
+    need_c()
+    s, n, ls = register(C_PORT, '* * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS', n), ls
+    online = c_alice('rf')                      # logged in to alice, from LDAP
+    cases = [
+        (f'{n.upper()} * hunter2hunter2', 'ACCOUNT_EXISTS'),
+        ('alice * hunter2hunter2', 'ACCOUNT_EXISTS'),
+        ('bad!name * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
+        ('reserved * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
+        ('carol * hunter2hunter2', 'BAD_ACCOUNT_NAME'),   # an oper block's account
+        ('nickserv * hunter2hunter2', 'BAD_ACCOUNT_NAME'),
+        (f'{nick("w")} * short', 'WEAK_PASSWORD'),
+        (f'{nick("e")} not-an-email hunter2hunter2', 'INVALID_EMAIL'),
+    ]
+    for args, code in cases:
+        _, _, ls = register(C_PORT, args)
+        assert reg_reply(ls, code), f'{args}: no {code}: {ls}'
+        assert not numerics(ls, '900'), f'{args}: logged in: {ls}'
+    s = raw(C_PORT)
+    sasl_start(s, 'PLAIN')
+    ls = authenticate(s, f'\0nobody-here\0hunter2hunter2')
+    assert numerics(ls, '904'), ls
+
+    # VERIFY: nothing is ever waiting
+    s = raw(C_PORT)
+    s.sendall(b'CAP LS 302\r\nCAP REQ :draft/account-registration\r\nVERIFY x 1234\r\n')
+    assert find(raw_read(s, 1), lambda l: 'FAIL VERIFY INVALID_CODE' in l)
+
+@test
+def account_register_nickserv():
+    need_c()
+    c = client('ns', C_PORT)
+    c.send('PRIVMSG NickServ :REGISTER nickserv-pw-1')
+    l = c.wait('NOTICE')
+    assert 'registered' in l and 'NickServ!' in l, l
+    c.send(f'WHOIS {c.nick}')
+    assert params_of(c.wait(' 330 '))[2] == c.nick.lower()
+    assert plain_ok(C_PORT, c.nick, 'nickserv-pw-1')
+
+    c.send('PRIVMSG NickServ :SET PASSWORD nickserv-pw-2')
+    l = c.wait('NOTICE', t=8)
+    assert 'changed' in l, l
+    assert plain_ok(C_PORT, c.nick, 'nickserv-pw-2')
+    assert not plain_ok(C_PORT, c.nick, 'nickserv-pw-1')
+
+    d = client('ns', C_PORT)
+    d.send('PRIVMSG NickServ :SET PASSWORD whatever-pw')
+    assert 'logged in' in d.wait('NOTICE')
+
+    if C_LOG:
+        with open(C_LOG, 'rb') as fh:
+            log = fh.read().decode('utf-8', 'replace')
+        assert 'nickserv-pw' not in log, 'a password is in the log'
+
+@test
+def account_local_password_then_ldap():
+    # alice is in LDAP. a local password is checked first; LDAP still works.
+    need_c()
+    c = c_alice('lp')
+    c.send('PRIVMSG NickServ :SET PASSWORD local-alice-pw')
+    assert 'changed' in c.wait('NOTICE', t=8)
+    binds = len(LDAP_BINDS)
+    assert plain_ok(C_PORT, 'alice', 'local-alice-pw'), 'local password'
+    assert len(LDAP_BINDS) == binds, 'LDAP was asked about a good local password'
+    assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'LDAP fallback'
+    assert len(LDAP_BINDS) == binds + 1, LDAP_BINDS
+    assert not plain_ok(C_PORT, 'alice', 'neither-one')
+
+@test
+def account_register_hook():
+    if not D_PORT:
+        raise Skip('no d.test')
+    if not D_SSL:
+        raise Skip('no TLS port (needs IO::Async::SSL and openssl)')
+
+    # not over plaintext
+    _, n, ls = register(D_PORT, '* * hunter2hunter2')
+    assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE') and \
+        find(ls, lambda l: 'TLS' in l), f'plaintext registration: {ls}'
+    assert not HOOK_CALLS, HOOK_CALLS
+
+    # the hook says no
+    _, n, ls = register(D_SSL, '* * hunter2hunter2', base='taken', sock=tls(D_SSL))
+    assert reg_reply(ls, 'ACCOUNT_EXISTS', n, 'That name is taken in the directory'), ls
+
+    # the hook doesn't answer in time
+    _, n, ls = register(D_SSL, '* * hunter2hunter2', base='slow', sock=tls(D_SSL), t=4)
+    assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE', n), ls
+
+    # the hook says yes: logged in, with its message
+    _, n, ls = register(D_SSL, '* someone@example.org hunter2hunter2',
+                        sock=tls(D_SSL))
+    assert reg_reply(ls, 'SUCCESS', n), ls
+    assert numerics(ls, '900'), ls
+    assert find(ls, lambda l: 'NOTICE' in l and 'https://example.org/welcome' in l), ls
+    info, good = HOOK_CALLS[-1]
+    assert good, 'bad signature'
+    assert info['account'] == n and info['email'] == 'someone@example.org', info
+    assert info['ip'] == '127.0.0.1' and info['server'] == 'd.test', info
+    assert 'hunter2hunter2' not in json.dumps(HOOK_CALLS), 'the hook saw a password'
+
+    # local passwords with no identity provider at all
+    assert plain_ok(D_PORT, n, 'hunter2hunter2'), 'local PLAIN'
+    assert not plain_ok(D_PORT, n, 'wrong-password'), 'local PLAIN, wrong password'
+
+    # two per IP: failures didn't count, so one more works, then no more
+    _, n, ls = register(D_SSL, '* * hunter2hunter2', sock=tls(D_SSL))
+    assert reg_reply(ls, 'SUCCESS', n), ls
+    _, n, ls = register(D_SSL, '* * hunter2hunter2', sock=tls(D_SSL))
+    assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE', n), f'not rate limited: {ls}'
 
 @test
 def reload_by_hup_signal():

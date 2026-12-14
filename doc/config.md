@@ -504,12 +504,15 @@ configuration.
 ## Accounts
 
 Used by the [Account](modules.md#account) module, which makes juno its own SASL
-agent and checks accounts against an identity provider. Each mechanism is
-offered only if what it needs is configured.
+agent. Accounts can have a local password stored by juno, live in an identity
+provider, or both. `PLAIN` is always offered; the other mechanisms only if what
+they need is configured.
 
     [ accounts ]
 
-        # PLAIN: an LDAP simple bind as the account. %s is the account name.
+        # PLAIN: the account's local password, if it has one, then (if
+        # ldap_url is set) an LDAP simple bind as the account. %s is the
+        # account name. Without ldap_url, only local passwords are checked.
         ldap_url     = 'ldaps://127.0.0.1:636'
         ldap_bind_dn = 'uid=%s,ou=people,dc=example,dc=org'
         ldap_ca_file = '/etc/ssl/idp-ca.pem'        # if its cert isn't trusted
@@ -529,10 +532,70 @@ offered only if what it needs is configured.
 
         timeout = 10        # seconds to wait for the identity provider
 
+        # Registration from IRC: REGISTER (draft/account-registration) and
+        # NickServ REGISTER. Off unless turned on.
+        register              = on
+        register_tls_only     = on      # only over TLS
+        register_per_ip       = 3       # registrations per IP address...
+        register_interval     = 3600    # ...in this many seconds
+        register_min_password = 8       # shortest password allowed
+        register_email_required = off   # require an email address
+        register_reserved     = [ 'admin', 'root' ]   # names nobody can register
+
+        # Optional hook which creates the account in an outside directory
+        # before juno stores it.
+        register_url     = 'https://127.0.0.1:9450/register'
+        register_secret  = 'the hook secret'   # HMAC-SHA256 key
+        register_timeout = 10                  # seconds to wait for the hook
+
 Account names are what the identity provider calls them, lowercased: letters,
 numbers, `.`, `_` and `-`. `oauth_allowed_clients` is optional, but without it
 any token the provider issued to any client is accepted. Keep this file
 readable only by the user juno runs as, since it holds the client secret.
+
+Local passwords are kept in juno's database as Argon2id hashes (or
+PBKDF2-SHA256 with 600,000 iterations if `Crypt::Argon2` isn't installed),
+never the passwords themselves. Hashing happens in the Account worker, so it
+doesn't hold up the server.
+
+Besides `register_reserved`, the services' nicks (`saslserv` and `nickserv`)
+and every account listed in an [oper block](#irc-operators) are reserved, so
+nobody can register their way into oper. An account that already has a local
+password, a certificate fingerprint, or someone logged in to it can't be
+registered again. juno can't see which accounts an LDAP server or OAuth
+provider has, though: **if you use one and turn on registration, set
+`register_url`** so the directory can refuse names it already has. Otherwise
+someone could register a local account with the same name as a directory
+account and log in as it.
+
+`register_per_ip` counts registrations that are underway or succeeded; ones
+that fail don't count. Each connection can register only one account.
+
+### Registration hook
+
+When `register_url` is set, juno POSTs each registration to it as JSON before
+storing anything, from the Account worker:
+
+    POST /register
+    Content-Type: application/json
+    X-Juno-Signature: sha256=<hex HMAC-SHA256 of the body, keyed with register_secret>
+
+    {"account":"alice","email":"alice@example.org","ip":"127.0.0.1","server":"irc.example.org"}
+
+`email` is `null` if none was given. The password is never sent. Check the
+signature before trusting the request. The hook answers with JSON:
+
+    {"ok": true, "message": "Finish setting up your account at https://example.org/welcome"}
+    {"ok": false, "code": "ACCOUNT_EXISTS", "message": "That name is taken"}
+
+On `"ok": true`, juno stores the password hash, logs the client in, and sends
+it `message` (if any) as a notice. On `"ok": false`, `code` is sent as a
+`FAIL REGISTER` code: `ACCOUNT_EXISTS`, `BAD_ACCOUNT_NAME`, `WEAK_PASSWORD`,
+`UNACCEPTABLE_PASSWORD`, `INVALID_EMAIL`, `UNACCEPTABLE_EMAIL` or
+`TEMPORARILY_UNAVAILABLE` (anything else becomes `TEMPORARILY_UNAVAILABLE`),
+with `message` as its description. If the hook can't be reached, times out
+or doesn't answer with JSON, registration fails with `TEMPORARILY_UNAVAILABLE`.
+juno never falls back to registering the account locally only.
 
 ## Listening
 
