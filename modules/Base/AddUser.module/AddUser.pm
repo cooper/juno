@@ -19,7 +19,13 @@ use 5.010;
 use utils qw(broadcast);
 
 our ($api, $mod, $pool, $me);
-my %unloaded_users; # ID to user object
+
+# virtual users whose modules are being unloaded during a change, by ID. a
+# module that adds the same ID again while it's being reloaded gets its user
+# back; the rest quit when the change ends. this is kept on the pool, not in
+# this module, because a reload can reload this module in the middle of the
+# change, and the new copy must still see what the old one stashed.
+sub unloaded_users { $pool->{adduser_unloaded} //= {} }
 
 sub init {
     $mod->register_module_method('add_user') or return;
@@ -29,19 +35,14 @@ sub init {
     
     # on change start, remember which fake users we had
     $pool->on(change_start => sub {
-        my $state = shift;
-        %unloaded_users = ();
-        $state->{adduser} = \%unloaded_users;
+        $pool->{adduser_unloaded} = {};
     }, 'adduser.change');
     
     # on change end, any users remaining here were not reloaded,
     # so dispose of them
     $pool->on(change_end => sub {
-        my $state = shift;
-        return if !$state->{adduser};
-        %unloaded_users = %{ $state->{adduser} };
-        delete_user($_) for values %unloaded_users;
-        %unloaded_users = ();
+        my $unloaded = delete $pool->{adduser_unloaded} or return;
+        delete_user($_) for values %$unloaded;
     }, 'adduser.change');
 }
 
@@ -62,7 +63,7 @@ sub add_user {
     my ($mod, $event, $id, %opts) = @_;
     L("ADDUSER");
     # already existed at this ID
-    if (my $exists = delete $unloaded_users{$id}) {
+    if (my $exists = delete unloaded_users()->{$id}) {
 
         # same owner; we can preserve it
         if ($exists->{adduser_owner} eq $mod->name) {
@@ -143,7 +144,7 @@ sub on_unload {
     foreach my $uid ($mod->list_store_items('virtual_users')) {
         my $user = $pool->lookup_user($uid) or next;
         next if !$user->{fake};
-        $unloaded_users{ $user->{adduser_id} } = $user;
+        unloaded_users()->{ $user->{adduser_id} } = $user;
     }
 }
 
