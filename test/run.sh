@@ -31,11 +31,13 @@ trap finish EXIT
 trap 'exit 1' INT TERM
 
 # free ports: a client and a server port for each server, a TS6 port and a
-# TLS client port
-read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL <<EOF
+# TLS client port; then c.test's client, server and TS6 ports, and the fake
+# LDAP server and token endpoint that its accounts are checked against
+read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
+    C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(6)]
+socks = [socket.socket() for _ in range(11)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -56,7 +58,7 @@ if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
 fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
-#       EXTRA_LISTEN_OPTION
+#       EXTRA_LISTEN_OPTION [EXTRA_MODULE [EXTRA_CONFIG]]
 setup() {
     dir="$WORK/$1"
     mkdir -p "$dir/etc" "$dir/var/log" "$dir/db"
@@ -103,6 +105,7 @@ setup() {
     Modules
     Cloak
     Grant
+    ${9:-}
 [ file ]
     motd = 'etc/ircd.motd.example'
     log  = 'var/log/ircd.log'
@@ -141,6 +144,7 @@ setup() {
     flags      = [ 'all' ]
     notices    = [ 'all' ]
 [ include: class.conf ]
+${10:-}
 CONF
 
     (cd "$dir" && exec perl bin/ircd "$dir" NOFORK > "$dir/out.log" 2>&1) &
@@ -152,7 +156,21 @@ sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
     auto_timer       = 3' ''
 
+# c.test isn't linked to the others. it is its own SASL agent (Account),
+# checking accounts against fake identity provider endpoints run by the tests.
+setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" Account \
+"[ accounts ]
+    ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'
+    ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=test'
+    oauth_introspect_url = 'http://127.0.0.1:$OAUTH_PORT/oauth2/token/introspect'
+    oauth_client_id      = 'juno'
+    oauth_client_secret  = 'juno-secret'
+    oauth_allowed_clients = [ 'juno', 'webapp' ]"
+
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
+export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
+export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
+export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"
 export JUNO_TEST_LOG="$WORK/a/var/log/ircd.log"
 python3 "$ROOT/test/ircv3.py" --wait-link
 python3 "$ROOT/test/ircv3.py" "$@"

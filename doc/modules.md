@@ -16,6 +16,7 @@ Module                                              | Provides
 [Cloak](#cloak)                                     | Hostname cloaking
 [Alias](#alias)                                     | Command aliases
 [SASL](#sasl)                                       | Simple Authentication and Security Layer
+[Account](#account)                                 | Built-in account services backed by an identity provider
 [JELP](#jelp)                                       | Juno Extensible Linking Protocol
 [TS6](#ts6)                                         | TS6 server linking protocol
 [Channel::Access](#channelaccess)                   | Built-in channel access list (+A)
@@ -214,6 +215,50 @@ When services send their mechanism list, it becomes the value of the `sasl`
 capability, and juno rejects other mechanisms with `RPL_SASLMECHS`. For
 `EXTERNAL`, clients connected with TLS can present a certificate; juno sends its
 SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
+
+## Account
+
+The **Account** module makes juno its own SASL agent, so the network needs no
+separate services for logging in. Accounts aren't stored in juno. They live in
+an identity provider, so people log in to IRC with the same account as
+everything else, and nobody keeps an IRC password.
+juno only checks credentials against the provider:
+
+Mechanism       | Checked by
+--------------- | -----------------------------------------------------------
+`PLAIN`         | an LDAP simple bind as the account. With a provider that supports per-application passwords, use one of those, so the account's real credentials never touch IRC.
+`OAUTHBEARER`   | [RFC 7628](https://www.rfc-editor.org/rfc/rfc7628). The bearer token is checked with the provider's token introspection endpoint ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), so a client that already has a token from the provider logs in without a password.
+`EXTERNAL`      | the TLS client certificate's fingerprint, if the account has added it with `CERTFP`.
+
+Only the mechanisms that are configured are offered, and they become the value
+of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
+each password, which the provider doesn't hand out.
+
+The agent is a virtual user, named by `saslserv` in `[ services ]`
+(`SaslServ` by default), with user mode `+S`. Clients on this server talk to it
+directly. Clients on other servers reach it the normal way: their servers send
+it SASL messages over JELP, or `ENCAP SASL` over TS6, exactly as they would to
+Atheme. Logins are applied and propagated like any other (`SU`/`LOGIN`, and the
+account in `UID`/`EUID`), and a remote client's server is told the account with
+`SVSLOGIN`/`SASLSET`. A charybdis or solanum server only accepts `SVSLOGIN` and
+`SU` from servers in its `service {}` block, so the juno server running Account
+must be listed there.
+
+There should be only one SASL agent on a network: don't load Account on a
+network that also has services providing SASL. Checking credentials happens in
+a separate worker process, so a slow provider never holds up the server.
+
+```
+CERTFP [LIST]
+CERTFP ADD [fingerprint]
+CERTFP DEL <fingerprint>
+```
+Lists, adds or removes the TLS certificate fingerprints that log in to your
+account with `EXTERNAL`. Without a fingerprint, `ADD` adds the certificate
+you're connected with. You must be logged in. Fingerprints are kept on the
+server running Account.
+
+See [`[ accounts ]`](config.md#accounts) for the configuration.
 
 ## JELP
 
@@ -887,6 +932,14 @@ This implementation complies with the
 [IRCv3 monitor specification](https://ircv3.net/specs/extensions/monitor).
 The size of the monitor list is limited by the `max_monitor` option of the
 user's connection class, which is advertised as `MONITOR` in `RPL_ISUPPORT`.
+
+It also provides the
+[IRCv3 extended-monitor](https://ircv3.net/specs/extensions/extended-monitor)
+capability. Clients with `extended-monitor` receive `AWAY`, `ACCOUNT`,
+`CHGHOST` and `SETNAME` for the nicknames they monitor, even without a channel
+in common, as long as they also have `away-notify`, `account-notify`, `chghost`
+or `setname` respectively. A client that also shares a channel with the user
+is only told once.
 
 The module adds one command, MONITOR, which itself has a number of subcommands.
 

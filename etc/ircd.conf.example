@@ -134,6 +134,18 @@
     nickserv = 'NickServ'       # nickname of nick service. used by TS6 module
     saslserv = 'SaslServ'       # nickname of SASL service. used by SASL module
 
+# Accounts: with the Account module, juno is its own SASL agent and checks
+# accounts against an identity provider. See doc/config.md#accounts.
+
+#[ accounts ]
+#
+#    ldap_url             = 'ldaps://127.0.0.1:636'
+#    ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=org'
+#    oauth_introspect_url = 'https://idp.example.org/oauth2/token/introspect'
+#    oauth_client_id      = 'juno'
+#    oauth_client_secret  = 'the client secret'
+#    oauth_allowed_clients = [ 'juno' ]
+
 
 # IPv4 listen
 

@@ -4,7 +4,7 @@
 # @package:         "M::Monitor"
 # @description:     "provides client availability notifications"
 #
-# @depends.bases+   'UserNumerics', 'UserCommands'
+# @depends.bases+   'UserNumerics', 'UserCommands', 'Capabilities'
 #
 # @author.name:     "Mitchell Cooper"
 # @author.website:  "https://github.com/cooper"
@@ -60,7 +60,32 @@ sub init {
     $pool->on('user.initially_set_modes' =>
         \&monitor_signon, 'monitor.check');
 
+    # IRCv3 extended-monitor: watchers with the cap also get AWAY, ACCOUNT,
+    # CHGHOST and SETNAME for the nicks they monitor.
+    $mod->register_capability('extended-monitor');
+    $pool->on('user.extended_monitor' =>
+        \&on_user_extended_monitor, 'monitor.extended');
+
     return 1;
+}
+
+# add local watchers with extended-monitor to the recipients of a change to
+# a monitored user. they still need the cap for the message itself, which
+# send_to_channels checks.
+sub on_user_extended_monitor {
+    my ($user, $event, $watchers) = @_;
+
+    # a local user who is still registering hasn't been announced with
+    # RPL_MONONLINE yet
+    return if $user->is_local && !$user->{init_complete};
+
+    my $mon_inst = $monitor->{ irc_lc($user->{nick}) } or return;
+    foreach my $id (@$mon_inst) {
+        my $listener = $pool->lookup_user($id) or next;
+        next if !$listener->is_local;
+        next if !$listener->has_cap('extended-monitor');
+        push @$watchers, $listener;
+    }
 }
 
 my %sub_cmds = (

@@ -1,0 +1,20 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "bases" : [
+         "AddUser",
+         "UserCommands",
+         "UserNumerics"
+      ],
+      "modules" : [
+         "SASL"
+      ]
+   },
+   "description" : "built-in account services backed by an identity provider",
+   "name" : "Account",
+   "package" : "M::Account",
+   "version" : "1.0"
+}

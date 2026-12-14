@@ -6,11 +6,12 @@
    "depends" : {
       "bases" : [
          "UserNumerics",
-         "UserCommands"
+         "UserCommands",
+         "Capabilities"
       ]
    },
    "description" : "provides client availability notifications",
    "name" : "Monitor",
    "package" : "M::Monitor",
-   "version" : "1.7"
+   "version" : "1.8"
 }
