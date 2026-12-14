@@ -383,6 +383,7 @@ can't match them. See [oper flags](oper_flags.md) and
         noti_module_unload
         noti_module_reload
         noti_reload
+        noti_reload_signal
         noti_update
         noti_update_fail
         noti_grant

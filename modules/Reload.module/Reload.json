@@ -15,5 +15,5 @@
    "description" : "reload the entire IRCd in one command",
    "name" : "Reload",
    "package" : "M::Reload",
-   "version" : "7.5"
+   "version" : "7.6"
 }

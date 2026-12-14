@@ -20,6 +20,7 @@ usage: $0 [action]
     forever     run continuously
     foreverd    run continuously in debug mode
     rehash      rehash the server configuration file
+    reload      reload the server's code, like the RELOAD command
     mkpasswd    runs the password generator
     dev         various developer actions ($0 dev help)
     help        print this information
@@ -157,6 +158,13 @@ main() {
             check_if_running
             echo "Rehashing server"
             echo rehash > $DIR/etc/HUP
+            kill -HUP $PID
+            ;;
+
+        reload)
+            check_if_running
+            echo "Reloading server"
+            echo reload > $DIR/etc/HUP
             kill -HUP $PID
             ;;
 

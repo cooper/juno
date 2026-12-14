@@ -2584,6 +2584,33 @@ def account_jelp_remote_plain():
     finally:
         f.close()
 
+# --- RELOAD BY SIGNAL (last: it reloads the first server) ---
+
+@test
+def reload_by_hup_signal():
+    if not LOG:
+        raise Skip('JUNO_TEST_LOG is not set')
+    import signal
+    run = os.path.dirname(os.path.dirname(os.path.dirname(LOG)))
+    hup = os.path.join(run, 'etc', 'HUP')
+    with open(os.path.join(run, 'etc', 'juno.pid')) as f:
+        pid = int(f.read().strip())
+    c = client('rl', A, caps=[])
+    pos = log_size()
+    with open(hup, 'w') as f:
+        f.write('reload\n')
+    os.kill(pid, signal.SIGHUP)
+    deadline = time.time() + 30
+    while time.time() < deadline and 'by a HUP signal' not in log_since(pos):
+        time.sleep(0.3)
+    log = log_since(pos)
+    assert 'reloaded by a HUP signal' in log, f'no reload notice: {log[-800:]}'
+    assert 'Rehash success' not in log, f'it rehashed instead: {log[-800:]}'
+    assert not os.path.exists(hup), 'etc/HUP was left behind'
+    assert alive(c), 'a client connected before the reload was dropped'
+    assert alive(client('rm', A, caps=[])), 'no new connections after the reload'
+    assert not re.search(r'uncaught exception|DIE:', log), log[-800:]
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
