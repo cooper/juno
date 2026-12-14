@@ -208,6 +208,7 @@ sub init {
     $mod->register_capability('account-notify');
     $mod->register_capability('extended-join');
     $mod->register_capability('userhost-in-names');
+    $mod->register_capability('no-implicit-names');
     $mod->register_capability('echo-message');
     $mod->register_capability('account-tag');
     $mod->register_capability('batch');

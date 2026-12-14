@@ -33,3 +33,4 @@ var/log/*.log
 PRIVATE_INFORMATION
 *.icloud
 local
+__pycache__/

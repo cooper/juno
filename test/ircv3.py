@@ -2085,6 +2085,106 @@ def clienttagdeny_from_server_stripped():
     finally:
         f.close()
 
+# --- account-extban ---
+
+@test
+def account_extban_isupport():
+    c = client('ae', caps=[])
+    c.send('VERSION')
+    toks = {}
+    for l in find(c.read(1), lambda l: ' 005 ' in l):
+        for t in strip_tags(l).split(' :')[0].split()[3:]:
+            k, _, v = t.partition('=')
+            toks[k] = v
+    assert toks.get('EXTBAN') == '$,or', f'EXTBAN: {toks.get("EXTBAN")}'
+    assert toks.get('ACCOUNTEXTBAN') == 'r', \
+        f'ACCOUNTEXTBAN: {toks.get("ACCOUNTEXTBAN")}'
+
+# whether c can join ch. a user who can is parted again.
+def can_join(c, ch):
+    c.send(f'JOIN {ch}')
+    end = time.time() + 5
+    while time.time() < end:
+        for l in c.read(0.3):
+            if cmd_of(l) == 'JOIN' and l.startswith(f':{c.nick}!'):
+                c.send(f'PART {ch}')
+                c.wait(' PART ')
+                return True
+            if cmd_of(l) == '474':
+                return False
+    raise Exception(f'{c.nick}: no JOIN or 474 for {ch}; '
+                    f'log tail: {c.log[-10:]}')
+
+@test
+def account_extban_matches_accounts():
+    op = client('ao', A)
+    bad = client('ab', A)
+    good = client('ag', A)
+    anon = client('an', A)
+    f = Fake()
+    try:
+        f.send(f':9 SASLSET a.test {f.uid(bad.nick)} * * * Bad[Acct]',
+               f':9 SASLSET a.test {f.uid(good.nick)} * * * goodacct')
+        drain(bad, good)
+
+        # $r:account follows rfc1459 casemapping and takes wildcards
+        for mask in ('$r:bad{acct}', '$r:BAD*'):
+            ch = f'#ae{next(_n)}'
+            join(ch, op)
+            op.send(f'MODE {ch} +b {mask}')
+            op.wait(f'MODE {ch} +b {mask}')
+            assert not can_join(bad, ch), f'{mask} did not ban Bad[Acct]'
+            assert can_join(good, ch), f'{mask} banned goodacct'
+            assert can_join(anon, ch), f'{mask} banned a logged-out user'
+
+        # $r alone matches anyone logged in
+        ch = f'#ae{next(_n)}'
+        join(ch, op)
+        op.send(f'MODE {ch} +b $r')
+        op.wait(f'MODE {ch} +b $r')
+        assert not can_join(good, ch), '$r did not ban goodacct'
+        assert can_join(anon, ch), '$r banned a logged-out user'
+    finally:
+        f.close()
+
+# --- no-implicit-names ---
+
+@test
+def no_implicit_names_on_join():
+    assert 'no-implicit-names' in CAPS, f'not advertised; LS={sorted(CAPS)}'
+    p = client('np', A, caps=[])
+    q = client('nq', A, caps=['no-implicit-names'])
+    assert q.acked == ['no-implicit-names'], f'not ACKed: {q.acked}'
+    ch = f'#nin{next(_n)}'
+
+    # without the cap, JOIN still gets 353/366
+    p.send(f'JOIN {ch}')
+    p.wait(' 366 ')
+    assert find(p.log, lambda l: cmd_of(l) == '353' and ch in l), \
+        'no 353 without the cap'
+    p.send(f'TOPIC {ch} :nin topic')
+    drain(p)
+
+    # with it, JOIN and the topic, but no 353/366
+    pos = len(q.log)
+    q.send(f'JOIN {ch}')
+    q.wait(' 332 ')
+    q.read(1.5)
+    got = q.log[pos:]
+    assert find(got, lambda l: cmd_of(l) == 'JOIN' and ch in l), \
+        f'no JOIN: {got}'
+    assert not find(got, lambda l: cmd_of(l) in ('353', '366')), \
+        f'implicit NAMES sent: {got}'
+
+    # an explicit NAMES still works
+    pos = len(q.log)
+    q.send(f'NAMES {ch}')
+    q.wait(' 366 ')
+    names = ' '.join(params_of(l)[-1] for l in q.log[pos:]
+                     if cmd_of(l) == '353')
+    listed = {n.lstrip('~&@%+') for n in names.split()}
+    assert {p.nick, q.nick} <= listed, f'NAMES listed {names!r}'
+
 # --- extended-monitor ---
 
 EM_CAPS = ['extended-monitor', 'away-notify', 'account-notify', 'chghost',
