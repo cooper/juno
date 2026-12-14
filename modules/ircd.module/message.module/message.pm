@@ -19,7 +19,7 @@ use utf8;
 
 use Scalar::Util 'blessed';
 use Time::HiRes ();
-use utils qw(trim col ref_to_list);
+use utils qw(conf trim col ref_to_list);
 
 our ($api, $mod, $pool, $me);
 our $TRUE = \'__TAG_TRUE__';
@@ -256,6 +256,40 @@ sub client_tags {
     return map { $_ => $tags->{$_} } grep { substr($_, 0, 1) eq '+' } keys %$tags;
 }
 
+# the client-only tags which are blocked, from [ users ] client_tag_deny, as
+# the list for CLIENTTAGDENY in RPL_ISUPPORT. names are without the '+'.
+# '*' blocks every client-only tag and is always first; '-name' exempts a tag
+# from '*'. there are no duplicates, and entries which mean nothing (a name
+# with '*', an exemption without it, or an invalid name) are left out.
+# https://ircv3.net/specs/extensions/message-tags#rpl_isupport-tokens
+sub client_tag_deny {
+    my ($all, %seen, @names);
+    foreach my $entry (ref_to_list(conf('users', 'client_tag_deny'))) {
+        next if !defined $entry;
+        (my $name = trim($entry)) =~ s/^(-?)\+/$1/;
+        if ($name eq '*') {
+            $all = 1;
+            next;
+        }
+        next if $name !~ m{^-?[A-Za-z0-9][A-Za-z0-9\-./]*$};
+        push @names, $name if !$seen{$name}++;
+    }
+    @names = grep { $all ? /^-/ : !/^-/ } @names;
+    return $all ? ('*', @names) : @names;
+}
+
+# client-only tags (key/value pairs, as from client_tags) without the ones
+# blocked by client_tag_deny
+sub allowed_client_tags {
+    my %tags = @_;
+    my %deny = map { $_ => 1 } client_tag_deny() or return %tags;
+    foreach my $key (keys %tags) {
+        my $name = substr $key, 1;
+        delete $tags{$key} if $deny{'*'} ? !$deny{"-$name"} : $deny{$name};
+    }
+    return %tags;
+}
+
 # a new message ID, unique across the network.
 # https://ircv3.net/specs/extensions/message-ids
 sub new_msgid {
@@ -278,7 +312,8 @@ sub format_time {
 # $source_msg is the message as it was received, if any. a message from a
 # server keeps the msgid and time chosen by the originating server; a new
 # message gets new ones. client-only tags are kept from servers and from
-# clients which have negotiated message-tags.
+# clients which have negotiated message-tags, except those blocked by
+# client_tag_deny.
 #
 sub privmsgnotice_tags {
     my ($source, $source_msg) = @_;
@@ -288,7 +323,8 @@ sub privmsgnotice_tags {
         $source->has_cap('message-tags');
 
     my %tags = (
-        ($source_msg && ($from_server || $from_client) ? $source_msg->client_tags : ()),
+        ($source_msg && ($from_server || $from_client) ?
+            allowed_client_tags($source_msg->client_tags) : ()),
         msgid => $from_server && !ref $in{msgid} && $in{msgid} || new_msgid(),
         time  => $from_server && !ref $in{time}  && $in{time}  || format_time()
     );

@@ -41,6 +41,10 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * Each tag is only sent to clients with the capability it belongs to: `account`
   with `account-tag`, `batch` with `batch`, `label` with `labeled-response`,
   `time` with `server-time`, and all others with `message-tags`.
+* Client-only tags can be blocked with `[ users ] client_tag_deny` (see
+  [User options](config.md#user-options)), which is advertised as
+  `CLIENTTAGDENY` in `RPL_ISUPPORT`. With nothing blocked, the token isn't
+  sent, and clients can assume every client-only tag is allowed.
 * Client tag data is limited to 4094 bytes. A line with more is rejected with
   `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
   limit of the connection class.

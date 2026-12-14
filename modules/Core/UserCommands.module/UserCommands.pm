@@ -422,6 +422,13 @@ sub privmsgnotice {
 
     # found
     if ($target) {
+
+        # a TAGMSG whose client-only tags are all blocked would be empty,
+        # which is the traffic client_tag_deny is there to cut. drop it.
+        my %client_tags = $msg->client_tags;
+        return 1 if uc $command eq 'TAGMSG' && %client_tags &&
+            !message::allowed_client_tags(%client_tags);
+
         $target->do_privmsgnotice($command, $user, $message, source_msg => $msg);
         $msg->{target} = $target;
         return 1;

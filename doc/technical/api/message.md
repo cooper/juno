@@ -247,6 +247,21 @@ say $msg->data; # @account=nicholas :nick!ident@host PRIVMSG #channel :hi
 Returns the client-only tags (those starting with `+`) as a list of key/value
 pairs.
 
+### message::client_tag_deny()
+
+Returns the client-only tags which are blocked by `[ users ] client_tag_deny`,
+as the list advertised in `CLIENTTAGDENY`. Names don't have the `+`. `*`, which
+blocks every client-only tag, is always first, and `-name` exempts a tag from
+it. There are no duplicates, and entries which mean nothing (a name with `*`,
+an exemption without it, or an invalid tag name) are left out. The list is
+empty if nothing is blocked.
+
+### message::allowed_client_tags(%tags)
+
+Returns client-only tags (key/value pairs, as from
+[`->client_tags`](#msg-client_tags)) without the ones blocked by
+[`client_tag_deny()`](#messageclient_tag_deny).
+
 ### $msg->copy
 
 Returns a new message like this one, with its own copies of the tags and
@@ -271,7 +286,8 @@ Returns the tags shared by every copy of a `PRIVMSG`, `NOTICE`, or `TAGMSG`.
 * __$source_msg__ - _optional_, the message as it was received. a message from
   a server keeps the `msgid` and `time` chosen by the originating server, and
   its client-only tags. a message from a client keeps its client-only tags if
-  the client has the `message-tags` capability. otherwise, new ones are made
+  the client has the `message-tags` capability. otherwise, new ones are made.
+  client-only tags blocked by `client_tag_deny()` are left out either way
 
 The `account` and `bot` tags describe the source as this server knows it.
 
