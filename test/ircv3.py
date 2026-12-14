@@ -2776,6 +2776,43 @@ def reload_by_hup_signal():
     assert alive(client('rm', A, caps=[])), 'no new connections after the reload'
     assert not re.search(r'uncaught exception|DIE:', log), log[-800:]
 
+@test
+def reload_keeps_accounts():
+    # c.test runs Account, the SASL agent. reloading it in place must leave
+    # SASL working: the old SaslServ and numerics go before the new ones come.
+    need_c()
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    import signal
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    with open(os.path.join(run, 'etc', 'juno.pid')) as f:
+        pid = int(f.read().strip())
+    with open(C_LOG, 'rb') as f:
+        pos = len(f.read())
+    with open(os.path.join(run, 'etc', 'HUP'), 'w') as f:
+        f.write('reload\n')
+    os.kill(pid, signal.SIGHUP)
+    deadline = time.time() + 60
+    log = ''
+    while time.time() < deadline and 'by a HUP signal' not in log:
+        time.sleep(0.3)
+        with open(C_LOG, 'rb') as f:
+            log = f.read()[pos:].decode('utf-8', 'replace')
+    assert 'reloaded by a HUP signal' in log, f'no reload notice: {log[-800:]}'
+    assert 'Initialization canceled' not in log, f'a module failed to load: {log[-1500:]}'
+    assert 'nick collision' not in log, f'old SaslServ left behind: {log[-1500:]}'
+
+    # a client that doesn't use SASL still registers.
+    assert alive(client('rp', C_PORT, caps=[])), 'no registration after the reload'
+
+    # SASL is still offered, and works.
+    s = raw(C_PORT)
+    s.sendall(b'CAP LS 302\r\n')
+    ls = raw_read(s, 1)
+    assert find(ls, lambda l: ' LS ' in l and 'sasl=EXTERNAL,OAUTHBEARER,PLAIN' in l), \
+        f'sasl after reload: {ls}'
+    s, me, ls = c_register_as('alice', 'app-password-1')
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
