@@ -504,7 +504,8 @@ sub get_mask_changed {
     # send CHGHOST to those who support it, including the user.
     my %sent_chghost = %{ $user->send_to_channels(
         "CHGHOST $new_ident $new_host",
-        cap => 'chghost'
+        cap     => 'chghost',
+        monitor => 1
     ) };
 
     # don't tell the user that he has quit.
@@ -620,7 +621,8 @@ sub do_away_local {
         # let people with away-notify know he's away.
         $user->send_to_channels("AWAY :$reason",
             cap     => 'away-notify',
-            no_self => 1
+            no_self => 1,
+            monitor => 1
         );
 
         return 1; # means set
@@ -636,7 +638,8 @@ sub do_away_local {
     # let people with away-notify know he's back.
     $user->send_to_channels('AWAY',
         cap     => 'away-notify',
-        no_self => 1
+        no_self => 1,
+        monitor => 1
     );
 
     return 2; # means unset
@@ -674,7 +677,8 @@ sub do_login_local {
     # tell users with account-notify, including the user.
     # this comes first so that its account tag is the previous account.
     $user->send_to_channels("ACCOUNT $act_name",
-        cap => 'account-notify'
+        cap     => 'account-notify',
+        monitor => 1
     );
     $user->{account} = { name => $act_name };
 
@@ -702,7 +706,8 @@ sub do_logout_local {
     # tell users with account-notify, including the user.
     # this comes first so that its account tag is the previous account.
     $user->send_to_channels('ACCOUNT *',
-        cap => 'account-notify'
+        cap     => 'account-notify',
+        monitor => 1
     );
     delete $user->{account};
 
@@ -733,7 +738,10 @@ sub do_setname_local {
     my ($user, $new_real) = @_;
     return if !length $new_real || $new_real eq $user->{real};
     $user->{real} = $new_real;
-    $user->send_to_channels("SETNAME :$new_real", cap => 'setname');
+    $user->send_to_channels("SETNAME :$new_real",
+        cap     => 'setname',
+        monitor => 1
+    );
     return 1;
 }
 
@@ -947,17 +955,25 @@ sub do_mode_string_local { _do_mode_string(1, @_) }
 # registering. what it needs to know about changes during registration is
 # sent after the welcome.
 #
+# with the monitor option, local users who monitor this user and have
+# extended-monitor are included too, as found by the extended_monitor event.
+# they are subject to the same options, so they still need the cap.
+#
 # returns the hashref of users affected.
 #
 sub send_to_channels {
     my ($user, $message, %opts) = @_;
     $opts{no_self} = 1 if $user->is_local && !$user->{init_complete};
 
+    my @watchers;
+    $user->fire(extended_monitor => \@watchers)
+        if delete $opts{monitor};
+
     return sendfrom_to_many_with_opts(
         $user,
         $message,
         \%opts,
-        $user, map { $_->users } $user->channels
+        $user, (map { $_->users } $user->channels), @watchers
     );
 }
 

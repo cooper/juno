@@ -88,6 +88,13 @@ sub burst_mechlist {
     $server->forward(sasl_mechlist => $me, $mechs);
 }
 
+# true if a UID is the agent of the Account module, which makes this server
+# its own SASL agent.
+sub our_agent {
+    my $uid = shift;
+    return defined &M::Account::is_agent_uid && M::Account::is_agent_uid($uid);
+}
+
 #########################
 ### INCOMING COMMANDS ###
 #########################
@@ -102,8 +109,11 @@ sub saslhost {
         $ip             # user IP address
     ) = @_;
 
-    # we don't do anything with this.
-    return 1 if irc_lc($serv_mask) eq irc_lc($me->name);
+    # it's for us. only our own agent (Account) cares.
+    if (irc_lc($serv_mask) eq irc_lc($me->name)) {
+        return 1 if !our_agent($target_uid);
+        return M::Account::remote_sasl($source_serv, $source_uid, H => $host, $ip);
+    }
 
     #=== Forward ===#
     $msg->forward_to_mask($serv_mask, sasl_host_info => @_[2..7]);
@@ -121,8 +131,12 @@ sub saslstart {
         $certfp         # TLS client cert fingerprint, if any
     ) = @_;
 
-    # we don't do anything with this.
-    return 1 if irc_lc($serv_mask) eq irc_lc($me->name);
+    # it's for us. only our own agent (Account) cares.
+    if (irc_lc($serv_mask) eq irc_lc($me->name)) {
+        return 1 if !our_agent($target_uid);
+        return M::Account::remote_sasl($source_serv, $source_uid,
+            S => $auth_method, $certfp);
+    }
 
     #=== Forward ===#
     $msg->forward_to_mask($serv_mask, sasl_initiate => @_[2..7]);
@@ -144,6 +158,11 @@ sub sasldata {
     if (irc_lc($serv_mask) ne irc_lc($me->name)) {
         $msg->forward_to_mask($serv_mask, sasl_client_data => @_[2..6]);
         return 1;
+    }
+
+    # client data for our own agent
+    if (our_agent($target_uid)) {
+        return M::Account::remote_sasl($source_serv, $source_uid, C => $data);
     }
 
     my $conn = find_connection($target_uid) or return;
@@ -169,6 +188,11 @@ sub sasldone {
     if (irc_lc($serv_mask) ne irc_lc($me->name)) {
         $msg->forward_to_mask($serv_mask, sasl_done => @_[2..6]);
         return 1;
+    }
+
+    # the client gave up on our own agent
+    if (our_agent($target_uid)) {
+        return M::Account::remote_sasl($source_serv, $source_uid, D => $done_mode);
     }
 
     my $conn = find_connection($target_uid) or return;

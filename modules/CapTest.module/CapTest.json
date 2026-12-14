@@ -1,0 +1,15 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "bases" : [
+         "Capabilities"
+      ]
+   },
+   "description" : "registers dummy capabilities for testing",
+   "name" : "CapTest",
+   "package" : "M::CapTest",
+   "version" : "1.0"
+}

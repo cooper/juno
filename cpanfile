@@ -6,3 +6,4 @@ requires 'JSON';
 requires 'JSON::XS';
 requires 'DBD::SQLite';
 requires 'Heap::Fibonacci';
+requires 'Net::LDAP';
