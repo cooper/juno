@@ -201,7 +201,8 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
     flags   = [ 'all' ]"
 
 # d.test isn't linked either. its Account has no identity provider at all,
-# only local passwords, and registrations go through a fake hook.
+# only local passwords, and registrations go through a fake hook. its TLS port
+# accepts only TLS 1.3, while a.test's has the default minimum (1.2).
 setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
 "[ accounts ]
     register         = on
@@ -209,7 +210,9 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
     register_url    = 'http://127.0.0.1:$HOOK_PORT/register'
     register_secret  = 'hook-secret'
     register_timeout = 2
-    register_per_ip  = 2"
+    register_per_ip  = 2
+[ ssl ]
+    min_version = 'TLSv1.3'"
 
 export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"

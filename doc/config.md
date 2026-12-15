@@ -400,8 +400,22 @@ can't match them. See [oper flags](oper_flags.md) and
 
     [ ssl ]
 
-        cert = 'etc/ssl/cert.pem'
-        key  = 'etc/ssl/key.pem'
+        cert        = 'etc/ssl/cert.pem'
+        key         = 'etc/ssl/key.pem'
+        min_version = 'TLSv1.2'                     # oldest TLS version accepted
+        ciphers     = 'ECDHE+AESGCM:ECDHE+CHACHA20' # optional: TLS 1.2 cipher list
+
+`min_version` is `TLSv1.2` (the default) or `TLSv1.3`. Anything older is
+refused, by TLS listeners and by outgoing server links with `ssl = on`. A value
+juno doesn't recognise is an error: TLS ports aren't opened and TLS links
+aren't attempted, rather than quietly accepting older versions.
+
+`ciphers` is an OpenSSL cipher string for TLS 1.2. Without it, the defaults of
+IO::Socket::SSL are used. TLS 1.3 has only AEAD cipher suites, which this
+setting doesn't change.
+
+Both apply to TLS ports when they're opened, so changing them needs a restart
+for ports that are already open.
 
 ## Administrative info
 
