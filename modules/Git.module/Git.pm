@@ -17,6 +17,7 @@ use strict;
 use 5.010;
 
 use IO::Async::Process;
+use File::Find qw(find);
 use utils qw(col gnotice trim);
 
 our ($api, $mod, $pool, $me);
@@ -61,6 +62,13 @@ sub ucmd_checkout {
         $point = $server_mask_maybe;
         undef $server_mask_maybe;
     }
+
+    # don't let the checkout point be read as a git option.
+    if ($point =~ m/^-/) {
+        $user->server_notice(checkout => "Invalid checkout point '$point'");
+        return;
+    }
+
     if (length $server_mask_maybe) {
         my @servers = $pool->lookup_server_mask($server_mask_maybe);
 
@@ -88,8 +96,9 @@ sub ucmd_checkout {
 
     }
 
-    # git checkout
-    command([ 'git', 'checkout', $point ], undef,
+    # git checkout. --end-of-options keeps $point from being read as an
+    # option, and the trailing -- keeps it from being read as a path.
+    command([ 'git', 'checkout', '--end-of-options', $point, '--' ], undef,
 
         # success
         sub { git_checkout_succeeded($user, $event, $point) },
@@ -240,11 +249,27 @@ sub deal_with_manifest {
     return if $api->{developer};
 
     # otherwise, dispose of the manifests for git to replace.
-    # then retry from the beginning.
-    command('rm $(find . | grep \'\.json\' | xargs)', undef, sub {
-        ucmd_update($user, $event, $me->{name});
-    });
+    # a manifest is Name.module/Name.json within a module directory; nothing
+    # else is touched. then retry from the beginning.
+    my $removed = remove_manifests(@{ $api->{mod_inc} || [] });
+    ucmd_update($user, $event, $me->{name}) if $removed;
 
+}
+
+# remove the module manifests within the given module directories.
+# returns the number of manifests removed.
+sub remove_manifests {
+    my @dirs = grep { -d } @_;
+    return 0 if !@dirs;
+    my $removed = 0;
+    find({ no_chdir => 1, wanted => sub {
+        my $path = $File::Find::name;
+        return unless $path =~ m{(?:^|/)([^/]+)\.module/\1\.json\z};
+        return unless -f $path && !-l $path;
+        if (unlink $path) { $removed++ }
+        else { L("Failed to remove manifest $path: $!") }
+    } }, @dirs);
+    return $removed;
 }
 
 # git command wrapper
