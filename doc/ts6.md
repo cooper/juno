@@ -36,7 +36,10 @@ work well with juno TS6. Other software may also be supported using
 
 Provides nickname and channel registration, plus a lot of other stuff.
 
-Specify the `ircd = 'atheme'` option in the `connect` block.
+Specify the `ircd = 'atheme'` option in the `connect` block. This also marks
+the link as services, which is what lets atheme log users in and out
+(`SU` and `SVSLOGIN` are only accepted from
+[services servers](technical/proto/ts6.md#services-servers)).
 
 Compile and install the
 [provided protocol module](https://github.com/cooper/juno/blob/master/extra/atheme/juno.c):

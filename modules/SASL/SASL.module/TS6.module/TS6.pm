@@ -263,6 +263,14 @@ sub encap_svslogin {
     $msg->{encap_forwarded}++;
     $target_uid = uid_from_ts6($target_uid);
 
+    # SVSLOGIN is only permitted from services (issues #123, #201).
+    # otherwise it is dropped here, not forwarded.
+    if (!$source_serv->is_services) {
+        L("ignoring SVSLOGIN for $target_uid from $$source_serv{name}, ".
+          'which is not a services server');
+        return;
+    }
+
     # if the server mask is not exactly equal to this server's name,
     # propagate the message and do nothing else. only SASL agents are permitted
     # to respond to broadcast ('*') messages.
@@ -273,8 +281,6 @@ sub encap_svslogin {
         );
         return 1;
     }
-
-    # FIXME: (#123) SVSLOGIN is only permitted from services. check that.
 
     # find the target connection.
     # note that the target MAY OR MAY NOT be registered as a user.

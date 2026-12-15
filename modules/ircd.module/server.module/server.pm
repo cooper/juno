@@ -501,6 +501,14 @@ sub ircd_opt {
     return $ircd{$key};
 }
 
+# true if this is a services server: the IRCd definition it was linked with
+# (the ircd option of its connect block) has is_services on. servers introduced
+# behind it inherit its IRCd, so they count too.
+sub is_services {
+    my $server = shift;
+    return $server->ircd_opt('is_services');
+}
+
 # CAP shortcuts
 # uplinks only!
 *has_cap    = \&connection::has_cap;

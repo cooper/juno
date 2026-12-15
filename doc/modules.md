@@ -249,7 +249,9 @@ Atheme. Logins are applied and propagated like any other (`SU`/`LOGIN`, and the
 account in `UID`/`EUID`), and a remote client's server is told the account with
 `SVSLOGIN`/`SASLSET`. A charybdis or solanum server only accepts `SVSLOGIN` and
 `SU` from servers in its `service {}` block, so the juno server running Account
-must be listed there.
+must be listed there. juno has the same rule for TS6 links: another juno server
+linked to it over TS6 (rather than JELP) only accepts them if that link's
+`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on.
 
 There should be only one SASL agent on a network: don't load Account on a
 network that also has services providing SASL. Checking credentials happens in
