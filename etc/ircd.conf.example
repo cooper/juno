@@ -253,7 +253,8 @@
 
     # The password and encryption for it.
     # Use ./juno mkpasswd to generated an encrypted password.
-    # Accepted crypts: sha1, sha224, sha256, sha384, sha512, md5, none
+    # Accepted crypts: argon2id, pbkdf2 (salted and slow; use one of these),
+    # and sha1, sha224, sha256, sha384, sha512, md5, none (for old configs)
     # Optional if account is present, but without them, the block can't be
     # used with the OPER command.
 

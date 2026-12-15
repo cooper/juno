@@ -148,6 +148,12 @@ setup() {
     encryption = 'none'
     flags      = [ 'all' ]
     notices    = [ 'all' ]
+[ oper: salted ]
+    class      = 'netadmin'
+    host       = [ '*@*' ]
+    password   = '\$pbkdf2-sha256\$i=1000\$6OC6hSfCGPZPM4v5SfQ9tw\$f1Y3u/oMuXIYsgj76n7vDIF4lE/0hFXQ7t9w+8PlYA0'
+    encryption = 'pbkdf2'
+    flags      = [ 'all' ]
 [ include: class.conf ]
 ${10:-}
 CONF
