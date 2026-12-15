@@ -297,7 +297,7 @@ sub command {
                 my ($stream, $buffref) = @_;
                 while ($$buffref =~ s/^(.*)\n//) {
                     L("$command_name error: $1");
-                    $error_msg .= "$$buffref\n";
+                    $error_msg .= "$1\n";
                 }
             }
         },
