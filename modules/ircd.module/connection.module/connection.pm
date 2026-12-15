@@ -61,8 +61,11 @@ sub new {
     my ($class, $stream) = @_;
     return unless $stream && $stream->{write_handle};
 
-    # check the IP.
+    # check the IP. if the peer has already gone away (e.g. it reset the
+    # connection right after it was accepted), there's no address to work
+    # with, so don't create a connection at all.
     my $ip = $stream->{write_handle}->peerhost;
+    return if !defined $ip;
     $ip = utils::safe_ip(utils::embedded_ipv4($ip) || $ip);
 
     # create the connection object.
