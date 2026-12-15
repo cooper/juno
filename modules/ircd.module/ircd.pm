@@ -871,8 +871,12 @@ sub handle_connect {
     my ($listener, $stream) = @_;
     return unless $stream->{write_handle};
 
-    # create connection object.
+    # create connection object. this fails if the peer is already gone.
     my $conn = $pool->new_connection(stream => $stream);
+    if (!$conn) {
+        $stream->close_now;
+        return;
+    }
     weaken( $conn->{listener} = $listener );
 
     # set up stream.
