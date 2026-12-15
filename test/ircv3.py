@@ -428,6 +428,34 @@ def tagmsg_remote_user():
     assert pc and tags_of(pc[0]).get('+typing') == 'active', f'remote TAGMSG: {lc}'
     assert find(la, lambda l: 'TAGMSG' in l), f'no echo: {la}'
 
+# client-only tag names outside the grammar, '+' [ vendor '/' ] key_name, are
+# dropped; the rest of the message is still relayed
+@test
+def tagmsg_invalid_client_tag_names_dropped():
+    a = client('ia', A, caps=ALL)
+    e = client('ie', A, caps=ALL)
+    c = client('ic', B, caps=ALL)
+    ch = f'#inv{next(_n)}'
+    join(ch, a, e, c)
+    bad = ['+bad!name', '+under_score', '+a/b/c', '+/novendor', '+novalue/',
+           '+comé', '+x,y']
+    a.send('@' + ';'.join(f'{k}=1' for k in bad) +
+           f';+typing=active;+example.com/ok-1=2 TAGMSG {ch}')
+    for who, ls in zip(('echo', 'local', 'remote'), drain(a, e, c, t=1.5)):
+        p = find(ls, lambda l: cmd_of(l) == 'TAGMSG')
+        assert p, f'{who} did not get the TAGMSG: {ls}'
+        t = tags_of(p[0])
+        assert not [k for k in t if k in bad], f'{who}: invalid tag relayed: {p[0]}'
+        assert t.get('+typing') == 'active' and t.get('+example.com/ok-1') == '2', \
+            f'{who}: valid tag lost: {p[0]}'
+
+    # with nothing valid left, the TAGMSG would be empty, so it isn't sent
+    a.send(f'@+bad!name=1;+under_score TAGMSG {ch}')
+    a.send(f'@+a/b/c TAGMSG {c.nick}')
+    for who, ls in zip(('echo', 'local', 'remote'), drain(a, e, c, t=1.5)):
+        assert not find(ls, lambda l: cmd_of(l) == 'TAGMSG'), \
+            f'{who}: TAGMSG with only invalid tags sent: {ls}'
+
 @test
 def numerics_have_no_msgid():
     a = client('nm', A, caps=ALL)
