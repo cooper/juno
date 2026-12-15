@@ -201,15 +201,53 @@ sub match {
     return irc_match($what, @list);
 }
 
-# basic matcher.
+# basic matcher. true if $what matches any of the masks in @list, where * is
+# any run of characters (even none) and ? is exactly one. both sides are
+# compared under the server's casemapping.
 sub irc_match {
-    my ($what, @list) = (lc shift, @_);
-    return scalar grep { $what =~ /^$_$/ } map {
-        $_ = quotemeta irc_lc($_);
-        s/\\\*/[\x01-\xFF]{0,}/g;
-        s/\\\?/[\x01-\xFF]{1,1}/g;
-        $_
-    } @list;
+    my ($what, @list) = (irc_lc(shift), @_);
+    return scalar grep { _mask_match($what, irc_lc($_)) } @list;
+}
+
+# match one string against one mask. this walks both once, going back only to
+# the most recent *, so the time it takes is bounded by the two lengths
+# multiplied. (a regex built from the mask can take exponentially long when
+# the mask has several *.)
+sub _mask_match {
+    my ($str, $mask) = @_;
+    return $str eq $mask if $mask !~ m/[*?]/;
+    $mask =~ s/\*+/*/g;
+    my ($s_len, $m_len) = (length $str, length $mask);
+    my ($s, $m, $star, $resume) = (0, 0, -1, 0);
+    while ($s < $s_len) {
+        my $c = $m < $m_len ? substr($mask, $m, 1) : '';
+
+        # a *. remember it and try matching nothing with it first.
+        if ($c eq '*') {
+            $star   = $m++;
+            $resume = $s;
+        }
+
+        # this character matches.
+        elsif ($c eq '?' || length $c && $c eq substr($str, $s, 1)) {
+            $s++;
+            $m++;
+        }
+
+        # it doesn't. let the last * take one more character.
+        elsif ($star >= 0) {
+            $m = $star + 1;
+            $s = ++$resume;
+        }
+
+        else {
+            return;
+        }
+    }
+
+    # the string is used up. whatever is left of the mask must be a *.
+    $m++ if $m < $m_len && substr($mask, $m, 1) eq '*';
+    return $m == $m_len;
 }
 
 # convert mask to pretty
