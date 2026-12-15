@@ -223,6 +223,12 @@ capability, and juno rejects other mechanisms with `RPL_SASLMECHS`. For
 `EXTERNAL`, clients connected with TLS can present a certificate; juno sends its
 SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
 
+`PLAIN` is only offered to clients connected with TLS, unless
+`saslserv_plain_tls_only` is off: other clients don't see it in the `sasl`
+value, and are refused with `RPL_SASLMECHS` if they try it. Failed logins are
+limited per address across connections, with a backoff, and with the Account
+module, per account too. See [`[ services ]`](config.md#services-options).
+
 ## Account
 
 The **Account** module makes juno its own SASL agent, so the network needs no
@@ -237,7 +243,7 @@ Mechanism       | Checked by
 `OAUTHBEARER`   | [RFC 7628](https://www.rfc-editor.org/rfc/rfc7628). The bearer token is checked with the provider's token introspection endpoint ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), so a client that already has a token from the provider logs in without a password.
 `EXTERNAL`      | the TLS client certificate's fingerprint, if the account has added it with `CERTFP`.
 
-`PLAIN` is always offered; the others only if they're configured. They become the value
+`PLAIN` is always offered (over TLS; see above); the others only if they're configured. They become the value
 of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
 each password, which the provider doesn't hand out.
 

@@ -195,11 +195,21 @@ sub _cap_notify {
         next if $only_302 && !$v302;
         my @list = map {
             my ($name, $value) = ref $_ ? @$_ : $_;
+            $value = cap_value($conn, $name, $value) if $v302;
             $v302 && length $value ? "$name=$value" : $name;
         } @caps;
         $conn->early_reply(CAP => "$subcmd :@list");
     }
     return 1;
+}
+
+# a capability's value as a connection sees it. a capability can have a
+# value_for callback, called with the connection and the value, to change it.
+sub cap_value {
+    my ($conn, $name, $value) = @_;
+    my $cap = $pool->has_cap($name);
+    return $value if !defined $value || !$cap || !$cap->{value_for};
+    return $cap->{value_for}->($conn, $value);
 }
 
 sub on_unload {

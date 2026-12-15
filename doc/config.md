@@ -501,11 +501,30 @@ configuration.
         saslserv_allow_reauthentication = on    # allow reauthentication?
         saslserv_max_failures = 3               # SASL failures before dropping
 
+        # PLAIN sends the password itself, so it's only offered to clients
+        # connected with TLS. Turn this off only if plaintext connections
+        # can't be overheard (say, they only come from a local bouncer).
+        saslserv_plain_tls_only = on
+
+        # Failures are also counted across connections, per address (IPv6 by
+        # /64) and, with the Account module, per account. Past either limit,
+        # a client has to wait saslserv_backoff seconds before trying again,
+        # and each failure after that doubles the wait, up to
+        # saslserv_backoff_max. An account that's waiting is refused without
+        # asking the identity provider, so guessing can't lock it out there.
+        # Failures are forgotten after saslserv_backoff_max seconds without
+        # one (past any wait). 0 turns a limit off.
+        saslserv_ip_failures      = 10
+        saslserv_account_failures = 5
+        saslserv_backoff          = 60
+        saslserv_backoff_max      = 3600
+
 ## Accounts
 
 Used by the [Account](modules.md#account) module, which makes juno its own SASL
 agent. Accounts can have a local password stored by juno, live in an identity
-provider, or both. `PLAIN` is always offered; the other mechanisms only if what
+provider, or both. `PLAIN` is always offered (over TLS, unless
+`saslserv_plain_tls_only` is off); the other mechanisms only if what
 they need is configured.
 
     [ accounts ]

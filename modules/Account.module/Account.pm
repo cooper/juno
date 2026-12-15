@@ -262,6 +262,7 @@ sub is_agent_uid {
 #
 #   uid         the client's UID
 #   conn        the connection, if local
+#   ip          its IP address, if local
 #   server      the client's server, if remote
 #   mech        the mechanism name
 #   buf         client data received so far (base64)
@@ -400,6 +401,7 @@ sub local_authenticate {
         $s = new_session(
             uid    => $conn->{uid},
             conn   => $conn,
+            ip     => $conn->{ip},
             mech   => $mech,
             certfp => $conn->{certfp}
         );
@@ -526,16 +528,35 @@ sub plain_data {
         return;
     }
 
-    # the local password, then a bind as the account.
+    # too many wrong passwords for this account lately. the identity provider
+    # isn't asked, so guessing here can't lock the account out there.
+    if (my $wait = M::SASL::failure_wait(account => $act_name)) {
+        $s->{conn}->server_notice(SASL => 'Too many failed logins for '.
+            "$act_name. Try again in $wait seconds") if $s->{conn};
+        fail($s, 'too many failures for the account');
+        return;
+    }
+
+    # the local password, then a bind as the account. a name that doesn't
+    # exist counts like a wrong password, so waits don't tell which do.
     my $hash = local_hash($act_name);
     my $ldap = ldap_options();
     if (!defined $hash && !$ldap) {
+        M::SASL::add_failure(account => $act_name);
         fail($s, 'no such account');
         return;
     }
     ask($s, check_password => [ $hash, $ldap, $act_name, $password ], sub {
         my ($ok, $why) = @_;
         return $ok ? succeed($s, $act_name) : fail($s, $why);
+    }, sub {
+        # this counts even if the client left or aborted before the answer
+        # came. then it never reaches fail(), which counts it for the address.
+        my ($ok, $why, $wrong) = @_;
+        M::SASL::clear_failures(account => $act_name) if $ok;
+        M::SASL::add_failure(account => $act_name)    if !$ok && $wrong;
+        M::SASL::add_failure(ip => M::SASL::ip_key($s->{ip}))
+            if !$ok && $s->{ended};
     });
 }
 
@@ -697,13 +718,14 @@ sub check_claims {
 ################################################################################
 
 # ask the worker something. $then is called with its answer, unless the
-# session has ended since.
+# session has ended since. $anyway, if given, is called with it either way.
 sub ask {
-    my ($s, $what, $args, $then) = @_;
+    my ($s, $what, $args, $then, $anyway) = @_;
     $s->{busy}++;
     work($what, $args, sub {
         my ($err, @answer) = @_;
         delete $s->{busy};
+        $anyway->(@answer) if $anyway && !$err;
         return if $s->{ended};
         return fail($s, 'identity provider error') if $err;
         $then->(@answer);
@@ -735,12 +757,14 @@ sub _worker {
     die "unknown request $what\n";
 }
 
-# returns (1) or (0, reason). the local password first, then LDAP.
+# returns (1) or (0, reason, wrong). the local password first, then LDAP.
+# wrong is true if the password was checked and is wrong, not if the
+# identity provider couldn't be asked.
 sub _check_password {
     my ($hash, $ldap, $act_name, $password) = @_;
     return (1) if defined $hash && _verify_password($hash, $password);
     return _ldap_bind($ldap, $act_name, $password) if $ldap;
-    return (0, 'wrong password');
+    return (0, 'wrong password', 1);
 }
 
 # password hashing lives in utils, so bin/mkpasswd and OPER can share it.
@@ -798,7 +822,7 @@ sub _register_hook {
     return (0, $code, $message);
 }
 
-# returns (1) or (0, reason).
+# returns (1) or (0, reason, wrong). wrong is true for invalidCredentials.
 sub _ldap_bind {
     my ($opts, $act_name, $password) = @_;
     require Net::LDAP;
@@ -811,7 +835,7 @@ sub _ldap_bind {
     my $res = $ldap->bind($dn, password => $password);
     $ldap->disconnect;
     return (1) if !$res->code;
-    return (0, 'LDAP: '.$res->error_name);
+    return (0, 'LDAP: '.$res->error_name, $res->code == 49);
 }
 
 # is this name in the directory? returns (1, found) or (0, undef, reason).
