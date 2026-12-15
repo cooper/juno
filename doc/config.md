@@ -657,6 +657,43 @@ client protocol.
         port    = [6667..6669, 7000]                # unsecured listening ports
         sslport = [6697]                            # secure ports
 
+### WebSocket
+
+`wsport` and `wssslport` listen for
+[IRCv3 WebSocket](https://ircv3.net/specs/extensions/websocket) clients, such
+as web clients running in a browser. `wssslport` uses the certificate in
+[`[ ssl ]`](#ssl), for `wss://` URLs, and its clients are secure connections
+like those on `sslport`. These ports are for clients only; servers can't link
+on them.
+
+    [ listen: 0.0.0.0 ]
+
+        wsport    = [8080]                          # ws://
+        wssslport = [8443]                          # wss://
+
+    [ websocket ]
+
+        # Pages allowed to connect: the Origin a browser sends, which is the
+        # page's scheme, host and port (if not the default).
+        # Wildcards are accepted.
+        origins = [ 'https://web.example.com', 'https://*.example.org' ]
+
+A browser always sends the page's origin, and the connection is refused
+(`403 Forbidden`) unless it matches one in `origins`. With no `origins`, no
+browser page can connect. Clients that aren't browsers don't send an origin and
+are always allowed, since they could send any origin they liked.
+
+Both subprotocols are supported, `binary.ircv3.net` and `text.ircv3.net`, and
+the first one the client asks for is used. A client which asks for neither
+still connects, and is sent text messages. Lines sent as text that aren't valid
+UTF-8 have the invalid bytes replaced with `U+FFFD`. A line from a WebSocket
+client is two bytes shorter than the class's `max_bytes_line` allows, since it
+has no CRLF.
+
+The address a client connects from is its IP. juno doesn't read
+`X-Forwarded-For` or similar headers, so a WebSocket proxy in front of juno
+would make every client appear to come from the proxy.
+
 ## Server uplinks
 
 `[connect]` blocks are named by the server name.

@@ -31,6 +31,9 @@ our %client_filters;
 
 sub init {
 
+    # client connections over WebSocket.
+    $mod->load_submodule('websocket') or return;
+
     # send unknown command. this is canceled by handlers.
     $pool->on('connection.message' => sub {
         my ($conn, $event, $msg) = @_;
@@ -54,6 +57,8 @@ sub init {
         $conn->numeric(ERR_UNKNOWNCOMMAND => $msg->raw_cmd);
         return;
     }, name => 'ERR_UNKNOWNCOMMAND', priority => -200, with_eo => 1);
+
+    return 1;
 }
 
 # create a new connection
@@ -352,6 +357,13 @@ sub send {
         }
 
         D("S[$name] $data") if $::enable_data_debug;
+
+        # over WebSocket, each line is a message of its own, without CRLF.
+        if ($conn->{websocket}) {
+            connection::websocket::send_line($conn, $data);
+            next;
+        }
+
         $conn->stream->write("$data\r\n");
     }
 }
@@ -524,6 +536,10 @@ sub done {
     # this is safe because ->send() is safe now.
     $conn->send("ERROR :Closing Link: $$conn{host} ($reason)");
     $conn->send_labeled;
+
+    # a WebSocket connection is closed with a close frame.
+    connection::websocket::send_close($conn, 1000)
+        if $conn->{websocket};
 
     # remove from connection the pool if it's still there.
     # if the connection has reserved a nick, release it.

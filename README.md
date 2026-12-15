@@ -116,6 +116,10 @@ the port(s) on which to listen for secure connections. If you're setting up
 `connect` blocks with the `ssl` option enabled, you will also need to listen
 on more port(s) using the format: `<protocol name>sslport`; e.g. `ts6sslport`.
 
+For web clients, `wssslport` listens for WebSocket connections over TLS
+(`wss://`) with the same certificate. See [WebSocket](doc/config.md#websocket)
+for that and the list of web pages allowed to connect.
+
 ## Configuration
 
 juno comes with a working example configuration. So if you want to try it with

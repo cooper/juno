@@ -33,13 +33,14 @@ trap 'exit 1' INT TERM
 # free ports: a client and a server port for each server, a TS6 port and a
 # TLS client port; then c.test's client, server and TS6 ports, and the fake
 # LDAP server and token endpoint that its accounts are checked against; then
-# d.test's client, server and TLS ports and its fake registration hook
+# d.test's client, server and TLS ports and its fake registration hook; then
+# a.test's WebSocket ports, plain and TLS
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
     C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
-    D_CLIENT D_SERVER D_SSL HOOK_PORT <<EOF
+    D_CLIENT D_SERVER D_SSL HOOK_PORT A_WS A_WSS <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(15)]
+socks = [socket.socket() for _ in range(17)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -47,7 +48,8 @@ EOF
 
 # the TLS port needs IO::Async::SSL and certificates: one for the server, and
 # a client certificate for SASL EXTERNAL. without them, those tests are skipped.
-A_LISTEN="ts6port = [ $A_TS6 ]"
+A_LISTEN="ts6port = [ $A_TS6 ]
+    wsport  = [ $A_WS ]"
 D_LISTEN=
 if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     mkdir -p "$WORK/ssl"
@@ -56,10 +58,11 @@ if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
             -keyout "$WORK/ssl/$c.key" -out "$WORK/ssl/$c.pem" 2>/dev/null
     done
     A_LISTEN="$A_LISTEN
-    sslport = [ $A_SSL ]"
+    sslport = [ $A_SSL ]
+    wssslport = [ $A_WSS ]"
     D_LISTEN="sslport = [ $D_SSL ]"
     export JUNO_TEST_A_SSL="$A_SSL" JUNO_TEST_SSL_DIR="$WORK/ssl"
-    export JUNO_TEST_D_SSL="$D_SSL"
+    export JUNO_TEST_D_SSL="$D_SSL" JUNO_TEST_A_WSS="$A_WSS"
 fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
@@ -165,7 +168,9 @@ CONF
 # a.test keeps its configuration file in sync with CONFSET; b.test doesn't.
 setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" Configuration::Set \
 "[ confset ]
-    write_file = on"
+    write_file = on
+[ websocket ]
+    origins = [ 'https://web.example', 'https://*.allowed.example' ]"
 sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
     auto_timer       = 3' '' Configuration::Set
@@ -213,6 +218,7 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
 
 export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
+export JUNO_TEST_A_WS="$A_WS"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
 export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"

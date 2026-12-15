@@ -562,9 +562,11 @@ sub setup_sockets {
     #
     # [ listen: 0.0.0.0 ]
     #
-    # port     = [6667..6669]
-    # sslport  = [6697, 7000]
-    # jelpport = [7001]
+    # port      = [6667..6669]
+    # sslport   = [6697, 7000]
+    # jelpport  = [7001]
+    # wsport    = [8080]        (WebSocket clients)
+    # wssslport = [8443]        (WebSocket clients over TLS)
     #
     ADDR: foreach my $addr ($conf->names_of_block('listen')) {
         my %listen = $conf->hash_of_block(['listen', $addr]);
@@ -572,6 +574,7 @@ sub setup_sockets {
         KEY: foreach my $key (keys %listen) {
             $key =~ m/^(.*?)(ssl)?port$/ or next KEY;
             my ($prefix, $is_ssl) = ($1, $2);
+            my $is_ws  = $prefix eq 'ws';
             my @ports  = ref_to_list($listen{$key});
 
             # SSL?
@@ -581,8 +584,10 @@ sub setup_sockets {
             }
 
              # listen.
+            # a WebSocket port is for clients only. its protocol, 'ws', keeps
+            # servers from linking on it.
             foreach (@ports) {
-                listen_addr_port($addr, $_, $is_ssl);
+                listen_addr_port($addr, $_, $is_ssl, $is_ws);
                 $listen_protocol{$_} = $prefix if length $prefix;
             }
 
@@ -772,7 +777,7 @@ sub configure_stream {
 
 # listen on an address at a port
 sub listen_addr_port {
-    my ($addr, $port, $ssl) = @_;
+    my ($addr, $port, $ssl, $ws) = @_;
     my $ipv6 = utils::looks_like_ipv6($addr);
     my ($p_addr, $p_port) = ($ipv6 ? "[$addr]" : $addr, $ssl ? "+$port" : $port);
     my $l_key = lc "$p_addr:$p_port";
@@ -814,7 +819,8 @@ sub listen_addr_port {
         handle_class => $ssl ? 'IO::Async::SSLStream' : 'IO::Async::Stream',
         @listener_opts
     );
-    $listener->{l_key} = $l_key;
+    $listener->{l_key}     = $l_key;
+    $listener->{websocket} = 1 if $ws;
     $loop->add($listener);
 
     # call ->listen() or ->SSL_listen() on the loop.
@@ -849,7 +855,7 @@ sub listen_addr_port {
         # store the listener.
         my $listener = $listeners{$l_key}{listener} = $f->get;
         configure_listener($listener);
-        L("Listening on $l_key");
+        L("Listening on $l_key".($ws ? ' (WebSocket)' : ''));
     });
 
     return 1;
@@ -887,6 +893,10 @@ sub handle_connect {
     }
     weaken( $conn->{listener} = $listener );
 
+    # on a WebSocket port, the client starts with the WebSocket handshake.
+    $conn->{websocket} = connection::websocket::new_state()
+        if $listener->{websocket};
+
     # set up stream.
     configure_stream($stream);
     $loop->add($stream);
@@ -910,14 +920,23 @@ sub handle_data {
     my ($stream, $buffer) = @_;
     my $conn = $pool->lookup_connection($stream) or return;
     my $is_server  = $conn->server;
+    my $data       = $$buffer;
+    $$buffer       = '';
+
+    # over WebSocket, the data is frames, and each message in them is a line.
+    # there's no CRLF, so a line can have two bytes less.
+    my $max_in_line = $conn->class_max('bytes_line') // 2048;
+    if ($conn->{websocket}) {
+        $data = connection::websocket::receive($conn, $data) // return;
+        $max_in_line -= 2;
+    }
 
     # fetch the values at which the limit was exceeded.
-    my $overflow_1line   =
-        (my $max_in_line = $conn->class_max('bytes_line') // 2048) + 1;
+    my $overflow_1line   = $max_in_line + 1;
     my $overflow_lines   =
         (my $max_lines   = $conn->class_max('lines_sec')  // 30  ) + 1;
 
-    foreach my $char (split '', $$buffer) {
+    foreach my $char (split '', $data) {
         my $length = length $conn->{current_line} || 0;
 
         # end of line.
@@ -998,7 +1017,7 @@ sub handle_data {
 
     }
 
-    $$buffer = '';
+    return 0;
 }
 
 ##############

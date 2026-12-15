@@ -183,6 +183,17 @@
 
     port    = [ 6667..6669, 7000 ]              # unsecured listening ports
     sslport = [ 6697 ]                          # secure ports
+   #wsport    = [ 8080 ]                        # WebSocket clients (ws://)
+   #wssslport = [ 8443 ]                        # secure WebSocket (wss://)
+
+
+# WebSocket: the web pages allowed to connect on wsport and wssslport.
+# A browser sends the page's origin; clients that aren't browsers don't, and
+# are always allowed. Wildcards are accepted. See doc/config.md#websocket.
+
+#[ websocket ]
+#
+#    origins = [ 'https://web.example.com' ]
 
 
 # IPv6 listen
