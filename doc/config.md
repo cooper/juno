@@ -518,6 +518,12 @@ they need is configured.
         ldap_ca_file = '/etc/ssl/idp-ca.pem'        # if its cert isn't trusted
         ldap_verify  = on                           # verify the LDAP server's cert
 
+        # Where to look a name up before it's registered here (see below).
+        ldap_search_base   = 'ou=people,dc=example,dc=org'
+        ldap_search_filter = '(uid=%s)'             # %s is the account name
+        ldap_search_dn       = 'uid=lookup,ou=services,dc=example,dc=org'
+        ldap_search_password = 'its password'       # leave both out to search anonymously
+
         # OAUTHBEARER: token introspection (RFC 7662), authenticated with a
         # confidential OAuth 2.0 client.
         oauth_introspect_url  = 'https://idp.example.org/oauth2/token/introspect'
@@ -533,13 +539,13 @@ they need is configured.
         timeout = 10        # seconds to wait for the identity provider
 
         # Registration from IRC: REGISTER (draft/account-registration) and
-        # NickServ REGISTER. Off unless turned on.
+        # NickServ REGISTER. Off unless turned on. These take effect on REHASH.
         register              = on
         register_tls_only     = on      # only over TLS
         register_per_ip       = 3       # registrations per IP address...
         register_interval     = 3600    # ...in this many seconds
         register_min_password = 8       # shortest password allowed
-        register_email_required = off   # require an email address
+        register_email_required = on    # off makes the email address optional
         register_reserved     = [ 'admin', 'root', 'staff-*' ]  # names nobody can register
 
         # Optional hook which creates the account in an outside directory
@@ -564,11 +570,25 @@ services' nicks (`saslserv` and `nickserv`) and every account listed in an
 [oper block](#irc-operators) are reserved, so nobody can pose as a service or
 register their way into oper. An account that already has a local
 password, a certificate fingerprint, or someone logged in to it can't be
-registered again. juno can't see which accounts an LDAP server or OAuth
-provider has, though: **if you use one and turn on registration, set
-`register_url`** so the directory can refuse names it already has. Otherwise
-someone could register a local account with the same name as a directory
-account and log in as it.
+registered again.
+
+With an LDAP server or OAuth provider configured, a name also has to be
+checked against that directory before it's registered here. Otherwise someone
+could register a local account with the same name as a directory account and
+log in as it. There are two ways, and **registration is refused until one of
+them is set**:
+
+* `ldap_search_base`: juno searches the LDAP server for the name, under that
+  base, with `ldap_search_filter` (`(uid=%s)` unless set). A name it finds
+  can't be registered. If the search fails, nobody is registered on a guess.
+  The search is made as `ldap_search_dn` if that's set, and anonymously if
+  not. Whoever searches has to be able to see every account: a name the
+  directory hides from the search looks free. Many directories hide their
+  entries from anonymous searches, so check with a name you know is there.
+  Give `ldap_search_dn` an account that can read names and nothing else.
+* `register_url`: the hook below is asked, and can refuse the name.
+
+An email address is required unless `register_email_required` is off.
 
 `register_per_ip` counts registrations that are underway or succeeded; ones
 that fail don't count. Each connection can register only one account.

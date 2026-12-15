@@ -2398,8 +2398,11 @@ LDAP_ACCOUNTS = {
     'uid=carol,ou=people,dc=example,dc=test': 'app-password-3',
     'uid=dave,ou=people,dc=example,dc=test':  'app-password-4',
     'uid=longpw,ou=people,dc=example,dc=test': LONG_PASSWORD,
+    'uid=erin,ou=people,dc=example,dc=test':  'app-password-5',
+    'uid=lookup,ou=people,dc=example,dc=test': 'lookup-password',
 }
 LDAP_BINDS = []                     # DNs juno bound as
+LDAP_SEARCHES = []                  # (base, attribute, value) juno searched for
 TOKENS = {
     'good-token':  {'active': True, 'username': 'alice@example.test', 'client_id': 'juno'},
     'app-token':   {'active': True, 'username': 'bob@example.test', 'client_id': 'webapp'},
@@ -2407,7 +2410,7 @@ TOKENS = {
     'old-token':   {'active': False},
 }
 
-# BER, just enough for an LDAP simple bind
+# BER, just enough for an LDAP simple bind and an (attribute=value) search
 def ber(tag, content):
     n = len(content)
     if n < 0x80:
@@ -2427,6 +2430,7 @@ def ber_read(b, i):
 class FakeLDAP(socketserver.BaseRequestHandler):
     def handle(s):
         buf = b''
+        bound = False               # entries are hidden until someone binds
         s.request.settimeout(10)
         while True:
             try:
@@ -2448,7 +2452,25 @@ class FakeLDAP(socketserver.BaseRequestHandler):
                 op, body, _ = ber_read(msg, i)
                 if op == 0x42:              # unbind
                     return
-                if op != 0x60:              # only binds
+                if op == 0x63:              # search for (attribute=value)
+                    _, base, j = ber_read(body, 0)
+                    for _ in range(5):      # scope, aliases, limits, typesOnly
+                        _, _, j = ber_read(body, j)
+                    kind, flt, _ = ber_read(body, j)
+                    _, attr, k = ber_read(flt, 0)
+                    _, value, _ = ber_read(flt, k)
+                    base, attr, value = base.decode(), attr.decode(), value.decode()
+                    LDAP_SEARCHES.append((base, attr, value))
+                    dn = f'{attr}={value.lower()},{base}'
+                    # "dirdown" stands for a directory that can't answer
+                    code = 52 if value.lower() == 'dirdown' else 0
+                    if not code and bound and kind == 0xa3 and dn in LDAP_ACCOUNTS:
+                        s.request.sendall(ber(0x30, ber(0x02, msgid) + ber(0x64,
+                            ber(0x04, dn.encode()) + ber(0x30, b''))))
+                    s.request.sendall(ber(0x30, ber(0x02, msgid) + ber(0x65,
+                        ber(0x0a, bytes([code])) + ber(0x04, b'') + ber(0x04, b''))))
+                    continue
+                if op != 0x60:              # otherwise, only binds
                     continue
                 _, _, j = ber_read(body, 0)             # version
                 _, dn, j = ber_read(body, j)            # name
@@ -2456,6 +2478,7 @@ class FakeLDAP(socketserver.BaseRequestHandler):
                 dn, pw = dn.decode(), pw.decode()
                 LDAP_BINDS.append(dn)
                 code = 0 if LDAP_ACCOUNTS.get(dn) == pw else 49
+                bound = code == 0
                 resp = ber(0x61, ber(0x0a, bytes([code])) + ber(0x04, b'') +
                        ber(0x04, b''))
                 s.request.sendall(ber(0x30, ber(0x02, msgid) + resp))
@@ -3113,6 +3136,107 @@ def account_register_hook():
     assert reg_reply(ls, 'SUCCESS', n), ls
     _, n, ls = register(D_SSL, '* * hunter2hunter2', sock=tls(D_SSL))
     assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE', n), f'not rate limited: {ls}'
+
+@test
+def account_register_checks_the_directory():
+    # c.test has an LDAP directory. a name that's in it can't be registered
+    # here, whether or not anyone is logged in to it.
+    need_c()
+    for name in ('erin', 'ERIN'):
+        _, n, ls = register(C_PORT, f'{name} * hunter2hunter2')
+        assert reg_reply(ls, 'ACCOUNT_EXISTS'), \
+            f'{name} was registered over the directory account: {ls}'
+    assert not plain_ok(C_PORT, 'erin', 'hunter2hunter2'), \
+        'a local password was stored for a directory account'
+    assert plain_ok(C_PORT, 'erin', 'app-password-5'), "the directory's password"
+    assert ('ou=people,dc=example,dc=test', 'uid', 'erin') in \
+        [(b, a, v.lower()) for b, a, v in LDAP_SEARCHES], LDAP_SEARCHES
+
+    assert 'uid=lookup,ou=people,dc=example,dc=test' in LDAP_BINDS, \
+        'the search was not made as ldap_search_dn'
+
+    # the directory can't answer: nobody is registered on a guess
+    _, n, ls = register(C_PORT, 'dirdown * hunter2hunter2')
+    assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE'), ls
+    assert not plain_ok(C_PORT, 'dirdown', 'hunter2hunter2')
+
+    # a name the directory doesn't have is looked up, then registered
+    _, n, ls = register(C_PORT, '* * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS', n), ls
+    assert n.lower() in [v.lower() for _, _, v in LDAP_SEARCHES], LDAP_SEARCHES
+
+@test
+def password_login_survives_rehash():
+    # a REHASH used to cut the server off from its account workers, so the
+    # next password login or registration after one went unanswered.
+    need_c()
+    oper, me, ls = c_register_as('carol', 'app-password-3')
+    assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'PLAIN before the REHASH'
+    oper.sendall(b'REHASH\r\n')
+    raw_read(oper, 1.5)
+    assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'PLAIN after the REHASH'
+    oper.sendall(b'PING :still-here\r\n')
+    assert find(raw_read(oper, 1), lambda l: 'still-here' in l), 'the oper was cut off'
+
+# c.test's configuration file, and a way to change it and REHASH as an oper.
+def c_conf():
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    return os.path.join(run, 'etc', 'ircd.conf')
+
+def cap_ls(port):
+    s = raw(port)
+    s.sendall(b'CAP LS 302\r\n')
+    ls = raw_read(s, 1)
+    s.close()
+    return ' '.join(ls)
+
+@test
+def account_registration_follows_rehash():
+    # turning registration off and on, or changing what it asks for, takes
+    # effect on REHASH. no module reload, no restart.
+    need_c()
+    conf = c_conf()
+    with open(conf) as f:
+        original = f.read()
+    on, optional = 'register             = on', 'register_email_required = off'
+    assert on in original and optional in original, 'c.test is not set up as expected'
+    oper, me, ls = c_register_as('carol', 'app-password-3')
+    assert numerics(ls, '381'), 'carol is not an oper'
+
+    def rehash(text):
+        with open(conf, 'w') as f:
+            f.write(text)
+        oper.sendall(b'REHASH\r\n')
+        raw_read(oper, 1.5)
+
+    watcher = client('rw', C_PORT, caps=['cap-notify'])
+    try:
+        assert 'draft/account-registration=' in cap_ls(C_PORT)
+
+        rehash(original.replace(on, 'register             = off'))
+        assert 'draft/account-registration' not in cap_ls(C_PORT), \
+            'still offered after REHASH with register = off'
+        assert 'draft/account-registration' in watcher.wait(' DEL '), 'no CAP DEL'
+        # (the capability is gone, so the refusal comes as a notice)
+        _, n, ls = register(C_PORT, '* * hunter2hunter2')
+        assert find(ls, lambda l: 'TEMPORARILY_UNAVAILABLE' in l), f'while off: {ls}'
+
+        # back on, and with the email option left out: an address is required
+        rehash(original.replace(optional, ''))
+        assert 'email-required' in cap_ls(C_PORT), cap_ls(C_PORT)
+        assert 'draft/account-registration' in watcher.wait(' NEW '), 'no CAP NEW'
+        _, n, ls = register(C_PORT, '* * hunter2hunter2')
+        assert reg_reply(ls, 'INVALID_EMAIL'), f'registered without an email: {ls}'
+        _, n, ls = register(C_PORT, '* someone@example.org hunter2hunter2', t=5)
+        assert reg_reply(ls, 'SUCCESS', n), f'with an email: {ls}'
+        c = client('re', C_PORT)
+        c.send('PRIVMSG NickServ :REGISTER nickserv-pw-9')
+        assert 'email' in c.wait('NOTICE').lower(), 'NickServ registered without an email'
+    finally:
+        rehash(original)
+    assert 'email-required' not in cap_ls(C_PORT), 'the original configuration is not back'
 
 @test
 def reload_by_hup_signal():

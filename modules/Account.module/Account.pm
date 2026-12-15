@@ -119,24 +119,27 @@ sub init {
     # NickServ, for clients without draft/account-registration.
     create_nickserv();
 
-    # registration with draft/account-registration.
-    if (aconf('register')) {
-        $mod->register_capability('draft/account-registration',
-            value => registration_cap_value()
-        ) or return;
-        $mod->register_registration_command(
-            name       => 'REGISTER',
-            code       => \&rcmd_register,
-            after_reg  => 1,
-            parameters => 3
-        ) or return;
-        $mod->register_registration_command(
-            name       => 'VERIFY',
-            code       => \&rcmd_verify,
-            after_reg  => 1,
-            parameters => 2
-        ) or return;
-    }
+    # registration with draft/account-registration. the commands are always
+    # there and say so when registration is off; the capability is offered
+    # only while it's on. both follow the configuration across a REHASH.
+    $mod->register_capability('draft/account-registration',
+        value         => registration_cap_value(),
+        manual_enable => 1
+    ) or return;
+    $mod->register_registration_command(
+        name       => 'REGISTER',
+        code       => \&rcmd_register,
+        after_reg  => 1,
+        parameters => 3
+    ) or return;
+    $mod->register_registration_command(
+        name       => 'VERIFY',
+        code       => \&rcmd_verify,
+        after_reg  => 1,
+        parameters => 2
+    ) or return;
+    update_registration();
+    $pool->on(rehash_after => \&update_registration, 'account.registration');
 
     # sessions die with their connections.
     $pool->on('connection.done' => \&on_conn_done, 'account.sessions');
@@ -555,6 +558,26 @@ sub ldap_options {
     };
 }
 
+# what's needed to look a name up in the LDAP directory, or nothing if that
+# isn't set up.
+sub ldap_search_options {
+    my $ldap = ldap_options() or return;
+    my $base = aconf('ldap_search_base');
+    return if !length $base;
+    return {
+        %$ldap,
+        base     => $base,
+        filter   => aconf('ldap_search_filter') || '(uid=%s)',
+        dn       => aconf('ldap_search_dn'),
+        password => aconf('ldap_search_password')
+    };
+}
+
+# true if accounts can also come from somewhere other than this server.
+sub has_directory {
+    return length aconf('ldap_url') || length aconf('oauth_introspect_url');
+}
+
 ### EXTERNAL (RFC 4422) ###
 
 sub external_start {
@@ -717,7 +740,16 @@ sub _verify_password { utils::verify_password(@_) }
 # registration: the hook if there is one, then hash the password.
 # returns (1, hash, message) or (0, code, message).
 sub _register {
-    my ($hook, $info, $password) = @_;
+    my ($hook, $info, $password, $search) = @_;
+
+    # a name the directory has can't be registered here. if the directory
+    # can't be asked, nobody is registered on a guess.
+    if ($search) {
+        my ($asked, $found, $why) = _ldap_exists($search, $info->{account});
+        return (0, 'TEMPORARILY_UNAVAILABLE', undef, $why) if !$asked;
+        return (0, 'ACCOUNT_EXISTS', 'That account already exists') if $found;
+    }
+
     my ($ok, $code, $message, $why) = $hook ? _register_hook($hook, $info) : 1;
     return (0, $code, $message, $why) if !$ok;
     return (1, _hash_password($password), $message);
@@ -770,6 +802,40 @@ sub _ldap_bind {
     $ldap->disconnect;
     return (1) if !$res->code;
     return (0, 'LDAP: '.$res->error_name);
+}
+
+# is this name in the directory? returns (1, found) or (0, undef, reason).
+# the search is made as ldap_search_dn if that's set, and anonymously if not.
+# either way, whoever searches has to be able to see every account: a name
+# that's hidden from the search looks free.
+sub _ldap_exists {
+    my ($opts, $act_name) = @_;
+    require Net::LDAP;
+    require Net::LDAP::Util;
+    my $ldap = Net::LDAP->new($opts->{url},
+        timeout => $opts->{timeout},
+        verify  => $opts->{verify} ? 'require' : 'none',
+        $opts->{ca_file} ? (cafile => $opts->{ca_file}) : ()
+    ) or return (0, undef, "can't reach LDAP server: $@");
+    if (length $opts->{dn}) {
+        my $res = $ldap->bind($opts->{dn}, password => $opts->{password});
+        if ($res->code) {
+            $ldap->disconnect;
+            return (0, undef, 'LDAP search bind: '.$res->error_name);
+        }
+    }
+    my $value = Net::LDAP::Util::escape_filter_value($act_name);
+    (my $filter = $opts->{filter}) =~ s/%s/$value/g;
+    my $res = $ldap->search(
+        base      => $opts->{base},
+        filter    => $filter,
+        attrs     => [ '1.1' ],
+        sizelimit => 1
+    );
+    $ldap->disconnect;
+    return (1, 1) if $res->count;
+    return (0, undef, 'LDAP search: '.$res->error_name) if $res->code;
+    return (1, 0);
 }
 
 # returns (1, claims) or (0, reason).
@@ -860,10 +926,27 @@ sub ucmd_certfp {
 ### REGISTRATION ###
 ################################################################################
 
+# offer draft/account-registration, or stop offering it, and bring its value
+# up to date. called at start and after each REHASH.
+sub update_registration {
+    my $name = 'draft/account-registration';
+    if (aconf('register')) {
+        $mod->set_capability_value($name, registration_cap_value());
+        $mod->enable_capability($name);
+    }
+    else {
+        $mod->disable_capability($name);
+    }
+    return 1;
+}
+
+# an email address is required unless the configuration says otherwise.
+sub email_required { aconf_bool(register_email_required => 1) }
+
 # the value of the draft/account-registration capability.
 sub registration_cap_value {
     my @tokens = qw(before-connect custom-account-name);
-    push @tokens, 'email-required' if aconf('register_email_required');
+    push @tokens, 'email-required' if email_required();
     push @tokens, 'min-password-length='.min_password();
     return join ',', @tokens;
 }
@@ -929,6 +1012,17 @@ sub register_account {
     return $fail->(TEMPORARILY_UNAVAILABLE => $want,
         'Account registration is not available on this server')
         if !aconf('register');
+
+    # with a directory, a name has to be checked against it before it's
+    # registered here, or someone could register a directory account's name
+    # and log in as it. that takes an LDAP search or the hook.
+    my $search = ldap_search_options();
+    if (has_directory() && !$search && !length aconf('register_url')) {
+        L('Registration refused: a directory is configured, and neither '.
+          'ldap_search_base nor register_url is set to check it for the name');
+        return $fail->(TEMPORARILY_UNAVAILABLE => $want,
+            'Account registration is not available on this server');
+    }
     return $fail->(TEMPORARILY_UNAVAILABLE => $want,
         'You must be connected with TLS to register an account')
         if aconf_bool(register_tls_only => 1) && !$conn->{ssl};
@@ -958,7 +1052,7 @@ sub register_account {
     # email and password.
     return $fail->(INVALID_EMAIL => $act_name,
         'An email address is required to register')
-        if !length $email && aconf('register_email_required');
+        if !length $email && email_required();
     return $fail->(INVALID_EMAIL => $act_name,
         'That is not a valid email address')
         if length $email && $email !~ m/^[^\s\@]+\@[^\s\@]+\.[^\s\@]+$/;
@@ -993,7 +1087,7 @@ sub register_account {
     $conn->{account_registering} = 1;
     weaken(my $weak_conn = $conn);
 
-    work(register => [ $hook, $info, $password ], sub {
+    work(register => [ $hook, $info, $password, $search ], sub {
         my ($err, $ok, $code_or_hash, $message, $why) = @_;
         my $conn = $weak_conn;
         delete $registering{$act_name};
@@ -1135,10 +1229,11 @@ sub on_nickserv_privmsg {
         return $reply->("Use \2$cmd\2 on ".$me->name);
     }
 
-    # REGISTER <password> [email]
+    # REGISTER <password> <email>, or [email] where it's optional
+    my $usage = 'REGISTER <password> '.(email_required() ? '<email>' : '[email]');
     if ($cmd eq 'REGISTER') {
         my ($password, $email) = @args;
-        return $reply->("Usage: \2REGISTER <password> [email]\2")
+        return $reply->("Usage: \2$usage\2")
             if !length $password;
         my $act = $source->{nick};
         return register_account($conn, $act, $email, $password, sub {
@@ -1185,7 +1280,7 @@ sub on_nickserv_privmsg {
         });
     }
 
-    $reply->("\2REGISTER <password> [email]\2 registers an account named ".
+    $reply->("\2$usage\2 registers an account named ".
         "for your nick and logs you in.");
     $reply->("\2SET PASSWORD <password>\2 sets your account's password. ".
         "You must be logged in.");
