@@ -156,10 +156,13 @@ CONF
     PIDS="$PIDS $!"
 }
 
-setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN"
+# a.test keeps its configuration file in sync with CONFSET; b.test doesn't.
+setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" Configuration::Set \
+"[ confset ]
+    write_file = on"
 sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
-    auto_timer       = 3' ''
+    auto_timer       = 3' '' Configuration::Set
 
 # c.test isn't linked to the others. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
