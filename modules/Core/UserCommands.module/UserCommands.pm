@@ -15,7 +15,7 @@ use warnings;
 use strict;
 use 5.010;
 
-use Scalar::Util qw(blessed);
+use Scalar::Util qw(blessed weaken);
 use List::Util qw(first);
 use utils qw(
     col match cut_to_limit conf v notice gnotice
@@ -614,14 +614,57 @@ sub oper {
         }
     }
 
+    # a salted hash from bin/mkpasswd is slow on purpose, so it's checked in
+    # another process; one check at a time per user. the flag expires in case
+    # the answer never comes (the worker stopped by a reload, for instance).
+    if ($oper{encryption} eq 'argon2id' || $oper{encryption} eq 'pbkdf2') {
+        return if ($user->{oper_checking} || 0) > time - 30;
+        $user->{oper_checking} = time;
+        weaken(my $weak = $user);
+        oper_worker()->call(args => [ $oper{password}, $oper_password ])
+        ->on_ready(sub {
+            my $f = shift;
+            return if !$weak;
+            delete $weak->{oper_checking};
+            return $weak->numeric('ERR_NOOPERHOST')
+                if $f->is_failed || !$f->get;
+            $weak->do_oper($oper_name);
+        })->retain;
+        return 1;
+    }
+
     # so now let's check if the password is right.
-    $oper_password = utils::crypt($oper_password, $oper{encryption});
-    if ($oper_password ne $oper{password}) {
+    if (!utils::check_password(
+        $oper_password, $oper{password}, $oper{encryption}
+    )) {
         $user->numeric('ERR_NOOPERHOST');
         return;
     }
 
     return $user->do_oper($oper_name);
+}
+
+# the process which checks salted oper passwords, started when first needed.
+my $oper_worker;
+sub oper_worker {
+    return $oper_worker if $oper_worker;
+    require IO::Async::Function;
+    $oper_worker = IO::Async::Function->new(
+        code         => sub { utils::verify_password(@_) ? 1 : 0 },
+        max_workers  => 2,
+        idle_timeout => 60
+    );
+    $::loop->add($oper_worker);
+    return $oper_worker;
+}
+
+sub void {
+    if ($oper_worker) {
+        $oper_worker->stop;
+        $::loop->remove($oper_worker) if $oper_worker->loop;
+        undef $oper_worker;
+    }
+    return 1;
 }
 
 # default callbacks for whois_query.

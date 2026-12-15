@@ -2632,6 +2632,39 @@ def oper_by_account_password_block_still_works():
     c.send('OPER admin test')
     assert wait_for(c, lambda l: ' 381 ' in l), f'OPER admin failed: {c.log[-5:]}'
 
+# the salted oper block has a PBKDF2 hash from utils::hash_password(), the
+# kind bin/mkpasswd makes; it's checked in a worker process.
+@test
+def oper_with_salted_password():
+    c = C(nick('os'))
+    c.send('OPER salted wrong')
+    l = wait_for(c, lambda l: ' 491 ' in l or ' 381 ' in l)
+    assert l and ' 491 ' in l, f'OPER with a wrong salted password: {c.log[-5:]}'
+    c.send('OPER salted salted-test')
+    l = wait_for(c, lambda l: ' 491 ' in l or ' 381 ' in l)
+    assert l and ' 381 ' in l, f'OPER with a salted password: {c.log[-5:]}'
+
+@test
+def oper_with_unsalted_password_still_compares():
+    c = C(nick('ou'))
+    c.send('OPER admin tes')
+    l = wait_for(c, lambda l: ' 491 ' in l or ' 381 ' in l)
+    assert l and ' 491 ' in l, f'OPER with a prefix of the password: {c.log[-5:]}'
+
+# the test configuration is made with the default umask, so if it can be
+# read by others, the server should have said so at start-up.
+@test
+def warns_about_readable_config():
+    if not LOG:
+        raise Skip('JUNO_TEST_LOG is not set')
+    run = os.path.dirname(os.path.dirname(os.path.dirname(LOG)))
+    conf = os.path.join(run, 'etc', 'ircd.conf')
+    if not os.stat(conf).st_mode & 0o044:
+        raise Skip('ircd.conf is not readable by others here')
+    log = log_since(0)
+    assert f'{conf} is readable by' in log, 'no warning about ircd.conf'
+    assert 'class.conf is readable by' in log, 'no warning about class.conf'
+
 ACCT_FP = hashlib.sha256(b'a test certificate').hexdigest()
 
 @test

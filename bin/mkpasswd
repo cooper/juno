@@ -1,118 +1,73 @@
 #!/usr/bin/env perl
 # Copyright (c) 2011-14, Mitchell Cooper
+#
+# makes password hashes for the configuration (oper and connect blocks).
+# the password is read without echo. a salted, slow hash (Argon2id if
+# Crypt::Argon2 is installed, otherwise PBKDF2-HMAC-SHA256) is the default,
+# and is what oper blocks should use; the old unsalted digests are still
+# offered for connect blocks.
 
 use warnings;
 use strict;
-use feature 'switch';
+use 5.010;
+use FindBin;
 
 $| = 1;
 
-my @all = qw(Digest::SHA Digest::MD5);
-my @valid_types;
+# the hashing is shared with the ircd, which keeps it in utils.
+my $utils = "$FindBin::Bin/../modules/ircd.module/utils.module/utils.pm";
+do $utils;
+die "can't load $utils: ".($@ || $!)."\n"
+    if !defined &utils::hash_password;
 
-foreach my $type (@all) {
-    print "checking for $type... ";
-    if (eval "require $type; 1") {
-        push @valid_types, $type;
-        print "yes\n"
-    }
-    else {
-        print "no\n"
-    }
-}
+my $salted = eval { require Crypt::Argon2; 1 } ? 'argon2id' : 'pbkdf2';
+my @types = (
+    [ $salted => 'salted and slow (recommended; oper blocks only)' ],
+    map [ $_ => 'unsalted and fast' ],
+        grep { my $m = $utils::crypts{$_}[0]; eval "require $m; 1" }
+        qw(sha512 sha384 sha256 sha224 sha1 md5)
+);
 
-print <<'EOF'
-
-This script is used to generate encrypted passwords in forms that are supported by juno-ircd.
-These passwords are used in the configuration such as in "connect" and "oper" blocks.
+print <<'EOF';
+This script makes password hashes in the forms juno-ircd supports, for the
+password option of oper blocks and receive_password of connect blocks.
 
 EOF
-;
 
-if (!scalar @valid_types) {
-    print "but it looks like you have none of the following supported modules installed:\n";
-    foreach my $type (@all) {
-        print "$type\n"
+my $password = read_password('Password: ');
+my $again    = read_password('Again: ');
+die "The passwords don't match.\n" if $password ne $again;
+die "The password is empty.\n"     if !length $password;
+
+print "\nTypes:\n";
+printf "[%d] %-9s %s\n", $_, @{ $types[$_] } for 0 .. $#types;
+print "\nWhich type? [0] ";
+chomp(my $choice = <STDIN> // '');
+$choice = 0 if !length $choice;
+die "Invalid selection.\n" if $choice !~ m/^\d+$/ || !$types[$choice];
+
+my $type = $types[$choice][0];
+my $hash = $type eq $salted
+    ? utils::hash_password($password)
+    : do {
+        my ($module, $function) = @{ $utils::crypts{$type} };
+        $module->can($function)->($password);
+    };
+
+print "\npassword   = '$hash'\nencryption = '$type'\n";
+
+# reads a line from the terminal without echoing it.
+sub read_password {
+    my $prompt = shift;
+    print $prompt;
+    my $tty = -t STDIN;
+    local $SIG{INT} = sub { system('stty', 'echo'); print "\n"; exit 1 }
+        if $tty;
+    system('stty', '-echo') if $tty;
+    chomp(my $line = <STDIN> // '');
+    if ($tty) {
+        system('stty', 'echo');
+        print "\n";
     }
-    exit 1
-}
-
-print "Please enter your plaintext password now.\n[password] ";
-
-my $password = <STDIN>;
-chomp $password;
-
-print "\nThe following encryption modules were found on your system:\n";
-my $i = 0;
-foreach my $type (@valid_types) {
-    print "[$i] $type\n";
-    $i++;
-}
-$i = 0;
-
-print "\nPlease enter the number corresponding with the encryption module you would like to use.\n[number] ";
-my $type = <STDIN>;
-chomp $type;
-
-if (!defined $valid_types[$type]) {
-    print "invalid selection.\n";
-    exit 1
-}
-
-$type = $valid_types[$type];
-
-given ($type) {
-    when ('Digest::SHA') { sha(); }
-    when ('Digest::MD5') {
-        $password = Digest::MD5::md5_hex($password);
-        done('md5');
-    }
-}
-
-sub sha {
-    print "\nThe module you have selected supports the following types:\n";
-    my @hex_types = qw|sha1 sha224 sha256 sha384 sha512|;
-    foreach my $hex_type (@hex_types) {
-        print "[$i] $hex_type\n";
-        $i++
-    }
-    print "\nPlease enter the number corresponding with the encryption type you would like to use.\n[number] ";
-    my $hex_type = <STDIN>;
-    chomp $type;
-
-    if (!defined $hex_types[$hex_type]) {
-        print "invalid selection.\n";
-        exit 1
-    }
-
-    $hex_type = $hex_types[$hex_type];
-
-    given ($hex_type) {
-        when ('sha1') {
-            $password = Digest::SHA::sha1_hex($password);
-            done('sha1');
-        }
-        when ('sha224') {
-            $password = Digest::SHA::sha224_hex($password);
-            done('sha224');
-        }
-        when ('sha256') {
-            $password = Digest::SHA::sha256_hex($password);
-            done('sha256');
-        }
-        when ('sha384') {
-            $password = Digest::SHA::sha384_hex($password);
-            done('sha384');
-        }
-        when ('sha512') {
-            $password = Digest::SHA::sha512_hex($password);
-            done('sha512');
-        }
-    }
-}
-
-sub done {
-    my $final_type = shift;
-    print "\nYou're all done!\nPassword: $password\nType: $final_type\n\n";
-    exit
+    return $line;
 }

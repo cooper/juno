@@ -684,6 +684,9 @@ client protocol.
 
         # The password and encryption for it (optional if account is present).
         # Without them, the block can't be used with the OPER command.
+        # Use ./juno mkpasswd to make one. Accepted crypts: argon2id, pbkdf2
+        # (salted and slow; use one of these), and sha1, sha224, sha256,
+        # sha384, sha512, md5, none (for old configs).
 
             password   = '13fbd79c3d390e5d6585a21e11ff5ec1970cff0c'
             encryption = 'sha1'
