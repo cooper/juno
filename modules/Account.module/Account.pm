@@ -558,19 +558,29 @@ sub ldap_options {
     };
 }
 
-# what's needed to look a name up in the LDAP directory, or nothing if that
-# isn't set up.
+# what's needed to look a name up in the LDAP directory, or nothing if it
+# can't be. by default that's the entry at ldap_bind_dn, where logins go.
+# ldap_search_base (with ldap_search_filter) overrides it, for directories
+# whose bind name isn't the entry's DN.
 sub ldap_search_options {
     my $ldap = ldap_options() or return;
-    my $base = aconf('ldap_search_base');
-    return if !length $base;
-    return {
+    my %search = (
         %$ldap,
-        base     => $base,
-        filter   => aconf('ldap_search_filter') || '(uid=%s)',
         dn       => aconf('ldap_search_dn'),
         password => aconf('ldap_search_password')
-    };
+    );
+    my $base = aconf('ldap_search_base');
+    return { %search,
+        base   => $base,
+        filter => aconf('ldap_search_filter') || '(uid=%s)'
+    } if length $base;
+
+    # the bind DN has to be set, and has to be a DN with the name in it.
+    my $bind_dn = aconf('ldap_bind_dn');
+    return if !length $bind_dn || $bind_dn !~ m/%s/;
+    require Net::LDAP::Util;
+    return if !Net::LDAP::Util::ldap_explode_dn($bind_dn =~ s/%s/name/gr);
+    return { %search, entry => $bind_dn };
 }
 
 # true if accounts can also come from somewhere other than this server.
@@ -805,9 +815,10 @@ sub _ldap_bind {
 }
 
 # is this name in the directory? returns (1, found) or (0, undef, reason).
-# the search is made as ldap_search_dn if that's set, and anonymously if not.
-# either way, whoever searches has to be able to see every account: a name
-# that's hidden from the search looks free.
+# that's the entry at the bind DN, or a search under ldap_search_base. it's
+# made as ldap_search_dn if that's set, and anonymously if not. either way,
+# whoever looks has to be able to see every account: a name that's hidden
+# from them looks free.
 sub _ldap_exists {
     my ($opts, $act_name) = @_;
     require Net::LDAP;
@@ -824,9 +835,29 @@ sub _ldap_exists {
             return (0, undef, 'LDAP search bind: '.$res->error_name);
         }
     }
+    my $res;
+
+    # the entry at the bind DN. there being no such entry is an answer.
+    if (length $opts->{entry}) {
+        my $value = Net::LDAP::Util::escape_dn_value($act_name);
+        (my $dn = $opts->{entry}) =~ s/%s/$value/g;
+        $res = $ldap->search(
+            base   => $dn,
+            scope  => 'base',
+            filter => '(objectClass=*)',
+            attrs  => [ '1.1' ]
+        );
+        $ldap->disconnect;
+        return (1, 1) if $res->count;
+        return (1, 0) if $res->code == 32;          # noSuchObject
+        return (0, undef, 'LDAP lookup: '.$res->error_name) if $res->code;
+        return (1, 0);
+    }
+
+    # a search under ldap_search_base.
     my $value = Net::LDAP::Util::escape_filter_value($act_name);
     (my $filter = $opts->{filter}) =~ s/%s/$value/g;
-    my $res = $ldap->search(
+    $res = $ldap->search(
         base      => $opts->{base},
         filter    => $filter,
         attrs     => [ '1.1' ],
@@ -941,7 +972,7 @@ sub update_registration {
 }
 
 # an email address is required unless the configuration says otherwise.
-sub email_required { aconf_bool(register_email_required => 1) }
+sub email_required { aconf_bool(register_email_req => 1) }
 
 # the value of the draft/account-registration capability.
 sub registration_cap_value {
@@ -1015,11 +1046,14 @@ sub register_account {
 
     # with a directory, a name has to be checked against it before it's
     # registered here, or someone could register a directory account's name
-    # and log in as it. that takes an LDAP search or the hook.
+    # and log in as it. that takes an LDAP lookup or the hook.
     my $search = ldap_search_options();
     if (has_directory() && !$search && !length aconf('register_url')) {
-        L('Registration refused: a directory is configured, and neither '.
-          'ldap_search_base nor register_url is set to check it for the name');
+        L(length aconf('ldap_url') ?
+          'Registration refused: ldap_bind_dn is not a DN names can be '.
+          'looked up at, and neither ldap_search_base nor register_url is set' :
+          'Registration refused: an OAuth provider is configured, and '.
+          'register_url is not set to check it for the name');
         return $fail->(TEMPORARILY_UNAVAILABLE => $want,
             'Account registration is not available on this server');
     }

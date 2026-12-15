@@ -141,8 +141,6 @@
 #
 #    ldap_url             = 'ldaps://127.0.0.1:636'
 #    ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=org'
-#    ldap_search_base     = 'ou=people,dc=example,dc=org'   # where names are
-#    ldap_search_filter   = '(uid=%s)'       # looked up before registering one
 #    oauth_introspect_url = 'https://idp.example.org/oauth2/token/introspect'
 #    oauth_client_id      = 'juno'
 #    oauth_client_secret  = 'the client secret'
@@ -153,7 +151,7 @@
 #    # unless turned on. Passwords are stored here as hashes, and only TLS
 #    # connections may register unless register_tls_only = off.
 #    register             = on
-#    register_email_required = on            # off makes the email optional
+#    register_email_req   = on               # off makes the email optional
 #    register_per_ip      = 3                # registrations per IP address...
 #    register_interval    = 3600             # ...in this many seconds
 #    register_reserved    = [ 'admin', 'staff-*' ]  # names nobody can register;
@@ -163,8 +161,9 @@
 #
 #    # Optional hook: juno POSTs each new account (never the password) here,
 #    # signed with register_secret, and only stores it if the hook says ok.
-#    # With LDAP or OAuth above, registration is refused unless names can be
-#    # checked against the directory: set this or ldap_search_base.
+#    # With LDAP, a name is looked up at ldap_bind_dn before it's registered
+#    # (see doc/config.md for when that isn't enough). With OAuth and no LDAP,
+#    # registration is refused unless this is set.
 #    register_url         = 'https://127.0.0.1:9450/register'
 #    register_secret      = 'the hook secret'
 

@@ -518,11 +518,14 @@ they need is configured.
         ldap_ca_file = '/etc/ssl/idp-ca.pem'        # if its cert isn't trusted
         ldap_verify  = on                           # verify the LDAP server's cert
 
-        # Where to look a name up before it's registered here (see below).
+        # Looking a name up before it's registered here (see below). Who to
+        # look as; leave both out to look anonymously.
+        ldap_search_dn       = 'uid=lookup,ou=services,dc=example,dc=org'
+        ldap_search_password = 'its password'
+
+        # Only if ldap_bind_dn isn't the account's entry: search here instead.
         ldap_search_base   = 'ou=people,dc=example,dc=org'
         ldap_search_filter = '(uid=%s)'             # %s is the account name
-        ldap_search_dn       = 'uid=lookup,ou=services,dc=example,dc=org'
-        ldap_search_password = 'its password'       # leave both out to search anonymously
 
         # OAUTHBEARER: token introspection (RFC 7662), authenticated with a
         # confidential OAuth 2.0 client.
@@ -545,7 +548,7 @@ they need is configured.
         register_per_ip       = 3       # registrations per IP address...
         register_interval     = 3600    # ...in this many seconds
         register_min_password = 8       # shortest password allowed
-        register_email_required = on    # off makes the email address optional
+        register_email_req    = on      # off makes the email address optional
         register_reserved     = [ 'admin', 'root', 'staff-*' ]  # names nobody can register
 
         # Optional hook which creates the account in an outside directory
@@ -575,20 +578,33 @@ registered again.
 With an LDAP server or OAuth provider configured, a name also has to be
 checked against that directory before it's registered here. Otherwise someone
 could register a local account with the same name as a directory account and
-log in as it. There are two ways, and **registration is refused until one of
-them is set**:
+log in as it. A name the directory has is refused with `ACCOUNT_EXISTS`, and
+if the directory can't be asked, nobody is registered on a guess.
 
-* `ldap_search_base`: juno searches the LDAP server for the name, under that
-  base, with `ldap_search_filter` (`(uid=%s)` unless set). A name it finds
-  can't be registered. If the search fails, nobody is registered on a guess.
-  The search is made as `ldap_search_dn` if that's set, and anonymously if
-  not. Whoever searches has to be able to see every account: a name the
-  directory hides from the search looks free. Many directories hide their
-  entries from anonymous searches, so check with a name you know is there.
-  Give `ldap_search_dn` an account that can read names and nothing else.
-* `register_url`: the hook below is asked, and can refuse the name.
+* With `ldap_url`, juno looks for the entry at `ldap_bind_dn` with the name
+  filled in, since that's the one entry a login as that name binds to.
+  Nothing else needs setting unless one of the cautions below applies.
+* `ldap_search_base` overrides that: juno searches under that base with
+  `ldap_search_filter` (`(uid=%s)` unless set) instead.
+* `register_url`: the hook below is asked too, and can refuse the name. With
+  an OAuth provider and no `ldap_url`, there's no way for juno to ask whether
+  a name exists, so **registration is refused unless `register_url` is set**.
 
-An email address is required unless `register_email_required` is off.
+The lookup is made as `ldap_search_dn` if that's set, and anonymously if not.
+Two cautions, because in both cases every name looks free and juno can't tell:
+
+* **Whoever looks has to be able to see every account.** A name the directory
+  hides from the lookup looks free. Many directories hide their entries from
+  anonymous lookups, so check with a name you know is there. Give
+  `ldap_search_dn` an account that can read names and nothing else.
+* **`ldap_bind_dn` has to be the account's entry.** Some directories take a
+  bind name that isn't: application-password binds, or `%s@example.org`
+  style binds. A lookup there finds nothing. Set `ldap_search_base` (and
+  `ldap_search_filter`) to where the accounts actually are. If `ldap_bind_dn`
+  isn't a DN at all (or isn't set), registration is refused until
+  `ldap_search_base` or `register_url` is set, and the log says why.
+
+An email address is required unless `register_email_req` is off.
 
 `register_per_ip` counts registrations that are underway or succeeded; ones
 that fail don't count. Each connection can register only one account.

@@ -2403,6 +2403,7 @@ LDAP_ACCOUNTS = {
 }
 LDAP_BINDS = []                     # DNs juno bound as
 LDAP_SEARCHES = []                  # (base, attribute, value) juno searched for
+LDAP_LOOKUPS = []                   # entries juno looked up by DN
 TOKENS = {
     'good-token':  {'active': True, 'username': 'alice@example.test', 'client_id': 'juno'},
     'app-token':   {'active': True, 'username': 'bob@example.test', 'client_id': 'webapp'},
@@ -2452,19 +2453,31 @@ class FakeLDAP(socketserver.BaseRequestHandler):
                 op, body, _ = ber_read(msg, i)
                 if op == 0x42:              # unbind
                     return
-                if op == 0x63:              # search for (attribute=value)
-                    _, base, j = ber_read(body, 0)
-                    for _ in range(5):      # scope, aliases, limits, typesOnly
+                if op == 0x63:              # search for (attribute=value),
+                    _, base, j = ber_read(body, 0)  # or look up one entry
+                    _, scope, j = ber_read(body, j)
+                    for _ in range(4):      # aliases, limits, typesOnly
                         _, _, j = ber_read(body, j)
                     kind, flt, _ = ber_read(body, j)
-                    _, attr, k = ber_read(flt, 0)
-                    _, value, _ = ber_read(flt, k)
-                    base, attr, value = base.decode(), attr.decode(), value.decode()
-                    LDAP_SEARCHES.append((base, attr, value))
-                    dn = f'{attr}={value.lower()},{base}'
-                    # "dirdown" stands for a directory that can't answer
-                    code = 52 if value.lower() == 'dirdown' else 0
-                    if not code and bound and kind == 0xa3 and dn in LDAP_ACCOUNTS:
+                    base = base.decode()
+                    if scope == b'\x00' and kind == 0x87:   # (objectClass=*)
+                        LDAP_LOOKUPS.append(base)
+                        dn = base.lower()
+                        value = dn.split(',')[0].split('=')[-1]
+                        missing = 32        # noSuchObject
+                    else:
+                        _, attr, k = ber_read(flt, 0)
+                        _, value, _ = ber_read(flt, k)
+                        attr, value = attr.decode(), value.decode()
+                        LDAP_SEARCHES.append((base, attr, value))
+                        dn = f'{attr}={value.lower()},{base}'
+                        missing = 0 if kind == 0xa3 else 53
+                    # "dirdown" stands for a directory that can't answer.
+                    # entries are hidden from anyone who hasn't bound.
+                    found = bound and dn in LDAP_ACCOUNTS
+                    code = 52 if value.lower() == 'dirdown' else \
+                        0 if found else missing
+                    if not code and found:
                         s.request.sendall(ber(0x30, ber(0x02, msgid) + ber(0x64,
                             ber(0x04, dn.encode()) + ber(0x30, b''))))
                     s.request.sendall(ber(0x30, ber(0x02, msgid) + ber(0x65,
@@ -3137,11 +3150,26 @@ def account_register_hook():
     _, n, ls = register(D_SSL, '* * hunter2hunter2', sock=tls(D_SSL))
     assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE', n), f'not rate limited: {ls}'
 
+# c.test's configuration file, and a way to change it and REHASH as an oper.
+def c_conf():
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    return os.path.join(run, 'etc', 'ircd.conf')
+
+def c_rehash(oper, text):
+    with open(c_conf(), 'w') as f:
+        f.write(text)
+    oper.sendall(b'REHASH\r\n')
+    raw_read(oper, 1.5)
+
 @test
 def account_register_checks_the_directory():
     # c.test has an LDAP directory. a name that's in it can't be registered
-    # here, whether or not anyone is logged in to it.
+    # here, whether or not anyone is logged in to it. by default the name is
+    # looked up at ldap_bind_dn, which is where a login would go.
     need_c()
+    entry = 'uid={},ou=people,dc=example,dc=test'
     for name in ('erin', 'ERIN'):
         _, n, ls = register(C_PORT, f'{name} * hunter2hunter2')
         assert reg_reply(ls, 'ACCOUNT_EXISTS'), \
@@ -3149,11 +3177,10 @@ def account_register_checks_the_directory():
     assert not plain_ok(C_PORT, 'erin', 'hunter2hunter2'), \
         'a local password was stored for a directory account'
     assert plain_ok(C_PORT, 'erin', 'app-password-5'), "the directory's password"
-    assert ('ou=people,dc=example,dc=test', 'uid', 'erin') in \
-        [(b, a, v.lower()) for b, a, v in LDAP_SEARCHES], LDAP_SEARCHES
+    assert entry.format('erin') in [b.lower() for b in LDAP_LOOKUPS], LDAP_LOOKUPS
 
     assert 'uid=lookup,ou=people,dc=example,dc=test' in LDAP_BINDS, \
-        'the search was not made as ldap_search_dn'
+        'the lookup was not made as ldap_search_dn'
 
     # the directory can't answer: nobody is registered on a guess
     _, n, ls = register(C_PORT, 'dirdown * hunter2hunter2')
@@ -3163,7 +3190,42 @@ def account_register_checks_the_directory():
     # a name the directory doesn't have is looked up, then registered
     _, n, ls = register(C_PORT, '* * hunter2hunter2')
     assert reg_reply(ls, 'SUCCESS', n), ls
-    assert n.lower() in [v.lower() for _, _, v in LDAP_SEARCHES], LDAP_SEARCHES
+    assert entry.format(n.lower()) in [b.lower() for b in LDAP_LOOKUPS], LDAP_LOOKUPS
+
+    # ldap_search_base and ldap_search_filter override that, for a directory
+    # whose bind name isn't the entry. here that's a user@domain bind, which
+    # isn't a DN at all.
+    conf = c_conf()
+    with open(conf) as f:
+        original = f.read()
+    bind = "ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=test'"
+    assert bind in original, 'c.test is not set up as expected'
+    upn = original.replace(bind, "ldap_bind_dn = '%s@example.test'")
+    search = upn.replace("[ accounts ]", "[ accounts ]\n"
+        "    ldap_search_base   = 'ou=people,dc=example,dc=test'\n"
+        "    ldap_search_filter = '(uid=%s)'")
+    oper, me, ls = c_register_as('carol', 'app-password-3')
+    try:
+        # with nothing to look names up with, registration is refused
+        c_rehash(oper, upn)
+        _, n, ls = register(C_PORT, '* * hunter2hunter2')
+        assert reg_reply(ls, 'TEMPORARILY_UNAVAILABLE'), \
+            f'registered with nowhere to look the name up: {ls}'
+        assert not plain_ok(C_PORT, n, 'hunter2hunter2')
+
+        # with ldap_search_base, the name is searched for there instead
+        c_rehash(oper, search)
+        lookups = len(LDAP_LOOKUPS)
+        _, n, ls = register(C_PORT, 'erin * hunter2hunter2')
+        assert reg_reply(ls, 'ACCOUNT_EXISTS'), f'erin, searched for: {ls}'
+        assert ('ou=people,dc=example,dc=test', 'uid', 'erin') in \
+            [(b, a, v.lower()) for b, a, v in LDAP_SEARCHES], LDAP_SEARCHES
+        assert len(LDAP_LOOKUPS) == lookups, 'it looked at the bind DN too'
+        _, n, ls = register(C_PORT, '* * hunter2hunter2')
+        assert reg_reply(ls, 'SUCCESS', n), ls
+        assert n.lower() in [v.lower() for _, _, v in LDAP_SEARCHES], LDAP_SEARCHES
+    finally:
+        c_rehash(oper, original)
 
 @test
 def password_login_survives_rehash():
@@ -3177,13 +3239,6 @@ def password_login_survives_rehash():
     assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'PLAIN after the REHASH'
     oper.sendall(b'PING :still-here\r\n')
     assert find(raw_read(oper, 1), lambda l: 'still-here' in l), 'the oper was cut off'
-
-# c.test's configuration file, and a way to change it and REHASH as an oper.
-def c_conf():
-    if not C_LOG:
-        raise Skip('JUNO_TEST_C_LOG is not set')
-    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
-    return os.path.join(run, 'etc', 'ircd.conf')
 
 def cap_ls(port):
     s = raw(port)
@@ -3200,16 +3255,11 @@ def account_registration_follows_rehash():
     conf = c_conf()
     with open(conf) as f:
         original = f.read()
-    on, optional = 'register             = on', 'register_email_required = off'
+    on, optional = 'register             = on', 'register_email_req   = off'
     assert on in original and optional in original, 'c.test is not set up as expected'
     oper, me, ls = c_register_as('carol', 'app-password-3')
     assert numerics(ls, '381'), 'carol is not an oper'
-
-    def rehash(text):
-        with open(conf, 'w') as f:
-            f.write(text)
-        oper.sendall(b'REHASH\r\n')
-        raw_read(oper, 1.5)
+    rehash = lambda text: c_rehash(oper, text)
 
     watcher = client('rw', C_PORT, caps=['cap-notify'])
     try:

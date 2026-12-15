@@ -182,12 +182,10 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
     oauth_client_id      = 'juno'
     oauth_client_secret  = 'juno-secret'
     oauth_allowed_clients = [ 'juno', 'webapp' ]
-    ldap_search_base     = 'ou=people,dc=example,dc=test'
-    ldap_search_filter   = '(uid=%s)'
     ldap_search_dn       = 'uid=lookup,ou=people,dc=example,dc=test'
     ldap_search_password = 'lookup-password'
     register             = on
-    register_email_required = off
+    register_email_req   = off
     register_tls_only    = off
     register_per_ip      = 1000
     register_reserved    = [ 'reserved', 'staff-*' ]
@@ -207,8 +205,8 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
 setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
 "[ accounts ]
     register         = on
-    register_email_required = off
-    register_url     = 'http://127.0.0.1:$HOOK_PORT/register'
+    register_email_req = off
+    register_url    = 'http://127.0.0.1:$HOOK_PORT/register'
     register_secret  = 'hook-secret'
     register_timeout = 2
     register_per_ip  = 2"
