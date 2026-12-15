@@ -302,15 +302,17 @@ class Fake:
         s.sock.close()
         time.sleep(1)       # let a.test notice
 
-# a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test
+# a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test. with
+# name='services6.test' it is linked as atheme, so it counts as services.
 class Fake6(Fake):
-    def __init__(s, port=A_TS6):
+    def __init__(s, port=A_TS6, name='fake6.test', sid='9ZZ'):
         s.sock = raw(port)
         s.buf, s.log = b'', []
-        s.send('PASS test TS 6 :9ZZ',
+        s.name, s.sid = name, sid
+        s.send(f'PASS test TS 6 :{sid}',
                'CAPAB :QS EX CHW IE KLN KNOCK TB UNKLN CLUSTER ENCAP SERVICES '
                'RSFNC SAVE EUID EOPMOD BAN MLOCK',
-               'SERVER fake6.test 1 :fake ts6',
+               f'SERVER {name} 1 :fake ts6',
                f'SVINFO 6 6 0 :{int(time.time())}')
         s.ready = s.wait(lambda l: cmd_of(l) in ('SVINFO', 'ERROR')
                          or l == '<closed>', 10)
@@ -319,7 +321,7 @@ class Fake6(Fake):
 
     def pong(s, ping):
         source = ping[1:].split(' ')[0] if ping.startswith(':') else None
-        s.send(f':9ZZ PONG fake6.test :{source or params_of(ping)[0]}')
+        s.send(f':{s.sid} PONG {s.name} :{source or params_of(ping)[0]}')
 
     # the TS6 UID a.test gave a user, from its burst or a later EUID
     def uid(s, nick):
@@ -1289,6 +1291,111 @@ def sasl_external_sends_certfp():
             f'no certfp with EXTERNAL: {l} (expected {fp})'
     finally:
         f.close()
+
+# --- SU and SVSLOGIN only from services (#201) ---
+
+def services6():
+    f = Fake6(name='services6.test', sid='9SV')
+    assert f.ready, f'TS6 link as services failed: {f.log}'
+    return f
+
+# the account c sees in a WHOIS for nick n, or None
+def whois_account(c, n):
+    pos = len(c.log)
+    c.send(f'WHOIS {n}')
+    c.wait(' 318 ')
+    l = find(c.log[pos:], lambda l: cmd_of(l) == '330')
+    return params_of(l[0])[2] if l else None
+
+@test
+def ts6_su_only_from_services():
+    u = client('su', A, caps=[])
+    w = client('sw', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    sv = services6()
+    try:
+        uid = f6.uid(u.nick)
+        assert sv.uid(u.nick) == uid
+
+        # from an ordinary server: dropped, logged and not forwarded
+        pos = log_size()
+        f6.send(f':9ZZ ENCAP * SU {uid} mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in by fake6.test'
+        assert whois_account(w, u.nick) is None, 'logged in on b.test'
+        assert not find(sv.read(0.5), lambda l: ' SU ' in l), \
+            'SU from fake6.test forwarded'
+        log = log_since(pos)
+        assert 'ignoring SU' in log and 'fake6.test' in log, log[-500:]
+
+        # from services: applied and forwarded
+        sv.send(f':9SV ENCAP * SU {uid} alice')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'not logged in by services'
+        assert whois_account(w, u.nick) == 'alice', 'login not on b.test'
+        assert f6.wait(lambda l: l.endswith(f' SU {uid} alice')), \
+            f'login not forwarded to fake6.test: {f6.log[-5:]}'
+
+        # an ordinary server can't log them out either
+        f6.send(f':9ZZ ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'logged out by fake6.test'
+
+        sv.send(f':9SV ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'not logged out by services'
+        assert whois_account(w, u.nick) is None, 'logout not on b.test'
+    finally:
+        f6.close()
+        sv.close()
+
+@test
+def ts6_svslogin_only_from_services():
+    u = client('sl', A, caps=[])
+    w = client('sm', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    sv = services6()
+    try:
+        uid, wuid = f6.uid(u.nick), f6.uid(w.nick)
+
+        # from an ordinary server: dropped and logged, whether for a.test
+        # itself or to be forwarded to b.test
+        pos = log_size()
+        f6.send(f':9ZZ ENCAP a.test SVSLOGIN {uid} * * * mallory',
+                f':9ZZ ENCAP b.test SVSLOGIN {wuid} * * * mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in by fake6.test'
+        assert whois_account(w, w.nick) is None, 'logged in on b.test'
+        log = log_since(pos)
+        assert log.count('ignoring SVSLOGIN') == 2 and 'fake6.test' in log, \
+            log[-500:]
+
+        # from services: applied here and forwarded to b.test
+        sv.send(f':9SV ENCAP a.test SVSLOGIN {uid} * * * alice',
+                f':9SV ENCAP b.test SVSLOGIN {wuid} * * * bob')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'not logged in by services'
+        assert whois_account(w, w.nick) == 'bob', 'not forwarded to b.test'
+    finally:
+        f6.close()
+        sv.close()
+
+@test
+def ts6_login_from_ordinary_server():
+    c = client('lo', A, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    try:
+        n, uid = nick('lr'), '9ZZAAAALO'
+        f6.send(f':9ZZ EUID {n} 1 {int(time.time())} +i u fake.host 0 {uid} '
+                'fake.host * :remote user',
+                f':{uid} ENCAP * LOGIN carol')
+        time.sleep(1)
+        assert whois_account(c, n) == 'carol', 'LOGIN from fake6.test ignored'
+    finally:
+        f6.close()
 
 @test
 def topics_are_bursted():

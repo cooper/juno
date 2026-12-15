@@ -18,6 +18,7 @@ from the charybdis technical documentation. Written by Jilles Tjoelker.
   * [Required](#required)
   * [Supported](#supported)
 * [Mode definitions and IRCd\-specific options](#mode-definitions-and-ircd-specific-options)
+* [Services servers](#services-servers)
 * [Mode translation](#mode-translation)
   * [Omission of unknown modes](#omission-of-unknown-modes)
   * [Status message targets](#status-message-targets)
@@ -53,7 +54,8 @@ IP address that starts with a colon.
 see [propagation](#propagation).
 
 * __services server__ - server mentioned in a service{} block. There are no services
-servers on EFnet.
+servers on EFnet. In juno, a server linked with an IRCd definition that has
+`is_services` on; see [services servers](#services-servers).
 
 * __service__ - client with umode +S. This implies that it is on a services server.
 
@@ -948,6 +950,10 @@ actual request.
 If the new login name is not present or empty, mark the target user as not
 logged in, otherwise mark the target user as logged in as the given account.
 
+juno only accepts `SU` from a [services server](#services-servers). From any
+other server it is logged and dropped: the account is not changed and the
+message is not forwarded.
+
 ### SVINFO
     source: server
     propagation: none
@@ -978,6 +984,10 @@ unchanged. The new login name can be '0' to log the user out.
 If the UID is registered on the network, a SIGNON with the changes will be
 broadcast, otherwise the changes will be stored, to be used when registration
 completes.
+
+juno only accepts `SVSLOGIN` from a [services server](#services-servers). From
+any other server it is logged and dropped, whichever server it is addressed to:
+nothing is changed and the message is not forwarded.
 
 ### TB
     capab: TB
@@ -1251,6 +1261,29 @@ info about config-based IRCd support.
 [ ircd_cmodes: charybdis ]
     quiet   = [3, 'q']
 ```
+
+## Services servers
+
+juno has no `service{}` block. A TS6 server is a services server when the IRCd
+definition it is linked with (the `ircd` option of its `connect` block) has
+`is_services` on. The default configuration sets it for `atheme` and `pylink`.
+Servers introduced behind a link take on that link's IRCd, so servers behind
+services count as services, and servers behind an ordinary link do not.
+
+To mark some other software as services, define an IRCd that extends the one it
+speaks and turns the option on:
+
+```
+[ ircd: anope ]
+    extends     = 'charybdis'
+    is_services = on
+```
+
+[`SU`](#su) and [`SVSLOGIN`](#svslogin) are only accepted from services servers.
+From any other server they are logged and dropped without changing anything or
+being forwarded. [`LOGIN`](#login) is not restricted, because ordinary servers
+send it in their bursts. Over JELP, juno servers trust each other's logins, so a
+login accepted from services by one juno server is propagated by it as usual.
 
 ## Mode translation
 

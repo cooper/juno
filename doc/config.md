@@ -866,6 +866,9 @@ not supported by default.
         
         burst_topicwho  = on            # in TS6, include the 'setby' param in TB command
         
+        is_services     = off           # links of this type are services, so they may
+                                        # send TS6 SU and SVSLOGIN (on for atheme, pylink)
+        
     [ ircd_umodes: fakeIRCd ]
     
         # user modes in the same format as in [ modes: user ]

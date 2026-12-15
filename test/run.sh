@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs the integration tests in test/ircv3.py against two juno servers linked
 # with JELP, listening on free local ports in a temporary directory. Some tests
-# also link fake servers to the first: fake.test (JELP) and fake6.test (TS6).
+# also link fake servers to the first: fake.test (JELP), fake6.test (TS6) and
+# services6.test (TS6, linked as atheme so it counts as services).
 #
 # Needs perl with juno's dependencies (see README; local/ is used if present)
 # and python3.
@@ -142,6 +143,12 @@ setup() {
     receive_password = 'test'
     encryption       = 'none'
     ircd             = 'charybdis'
+[ connect: services6.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    ircd             = 'atheme'
 [ oper: admin ]
     class      = 'netadmin'
     host       = [ '*@*' ]
