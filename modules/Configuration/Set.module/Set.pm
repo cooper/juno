@@ -276,9 +276,11 @@ sub pretty_value {
 
 # CONFSET changes go to the database. with [ confset ] write_file = on, they
 # are also written to the configuration file. that option is read from the
-# files only, never the database, so it can't be turned on from IRC.
+# files only, never the database, so it can't be turned on from IRC:
+# $conf is an Evented::Database, whose get() checks the database first, so
+# this calls the Evented::Configuration get() it overrides instead.
 sub file_sync_enabled {
-    return Evented::Configuration::get($conf, 'confset', 'write_file');
+    return $conf->Evented::Configuration::get('confset', 'write_file');
 }
 
 # write a value to the configuration file, or remove it if undef.

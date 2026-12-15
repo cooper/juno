@@ -874,8 +874,9 @@ says `(saved to ircd.conf)`:
 * The rest of the file is kept as it was, except that trailing whitespace is
   removed and there are never more than two blank lines in a row.
 * Values are written as plain literals. Strings with anything but ordinary
-  characters are double-quoted with the rest escaped (`"\x{23}chat"` for
-  `#chat`), because the file is evaluated as Perl and `#` starts a comment.
+  characters are double-quoted with the rest escaped, because values are
+  evaluated as Perl. `#` is escaped too (`"\x{23}chat"` for `#chat`): the
+  parser cuts each line at its first `#`, even inside quotes.
 * `include` blocks are never written, and locations that couldn't be read
   back the same way are refused.
 * The new file is parsed before it replaces the old one, and must give the
