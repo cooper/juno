@@ -171,6 +171,10 @@
 #    # Days a deleted account's name can't be registered again (opers with
 #    # the accounts flag delete accounts; see doc/modules.md#administration).
 #    delete_hold          = 30
+#
+#    # Days the setup code of an account an oper registered for someone
+#    # works for (FREGISTER; see doc/modules.md#registering-for-someone).
+#    setup_code_days      = 7
 
 # CONFSET (Configuration::Set module) changes are kept in juno's database.
 # With write_file on, they're also saved to this file, which is rewritten

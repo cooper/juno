@@ -26,7 +26,9 @@
 #
 # Opers with the accounts flag can list, show and delete accounts (ACCOUNTS,
 # or NickServ LIST, INFO and DROP), and owners can delete their own (NickServ
-# DROP with the password).
+# DROP with the password). Opers with the fregister flag can register an
+# account for someone (FREGISTER, or NickServ FREGISTER), who sets its
+# password with a one-time setup code (NickServ SETPASS).
 #
 # The agent is a virtual user (SaslServ by default) with umode +S. Clients on
 # this server talk to it directly. Clients on other servers reach it the usual
@@ -41,7 +43,7 @@ use 5.010;
 
 use MIME::Base64;
 use IO::Async::Function;
-use Digest::SHA qw(hmac_sha256_hex);
+use Digest::SHA qw(hmac_sha256_hex sha256_hex);
 use Scalar::Util qw(weaken);
 use POSIX qw(strftime);
 use utils qw(conf broadcast notice ref_to_list irc_match);
@@ -76,6 +78,11 @@ our %user_commands = (
         code    => \&ucmd_accounts,
         desc    => 'list, show and delete accounts',
         params  => '-oper(accounts) *(opt) *(opt)'
+    },
+    FREGISTER => {
+        code    => \&ucmd_fregister,
+        desc    => 'register an account for someone',
+        params  => '-oper(fregister) * *(opt)'
     }
 );
 
@@ -86,14 +93,18 @@ my @certfp_format = (
     added   => 'INTEGER'                # UNIX time added
 );
 
-# Evented::Database password table format
+# Evented::Database password table format. an account an oper registered
+# (FREGISTER) has a row with no hash until its owner sets a password.
 my @password_format = (
     account => 'TEXT COLLATE NOCASE',   # account name
     hash    => 'TEXT',                  # PHC string: $argon2id$... or $pbkdf2-sha256$...
     email   => 'TEXT',                  # email given at registration, if any
     added   => 'INTEGER',               # UNIX time registered
     changed => 'INTEGER',               # UNIX time the password last changed
-    ip      => 'TEXT'                   # IP registered from, if registered here
+    ip      => 'TEXT',                  # IP registered from, if registered here
+    by      => 'TEXT',                  # the oper who registered it, for FREGISTER
+    setup   => 'TEXT',                  # SHA-256 of its unused setup code
+    setup_expires => 'INTEGER'          # UNIX time the setup code stops working
 );
 
 # Evented::Database deleted account table format. a name stays here until
@@ -133,7 +144,9 @@ sub init {
         [ account_show        => '%s looked up account %s'                  ],
         [ account_delete      => '%s deleted account %s (%d logged out)'    ],
         [ account_delete_fail => '%s gave the wrong password to delete account %s' ],
-        [ account_directory   => 'Account %s: %s'                           ]
+        [ account_directory   => 'Account %s: %s'                           ],
+        [ account_fregister   => '%s registered account %s (%s)'            ],
+        [ account_setup       => 'Account %s was set up with its setup code by %s' ]
     );
 
     # the worker which talks to the identity provider and hashes passwords.
@@ -792,8 +805,8 @@ sub _check_password {
 sub _hash_password   { utils::hash_password(@_)   }
 sub _verify_password { utils::verify_password(@_) }
 
-# registration: the hook if there is one, then hash the password.
-# returns (1, hash, message) or (0, code, message).
+# registration: the hook if there is one, then hash the password, if there is
+# one (FREGISTER has none). returns (1, hash, message) or (0, code, message).
 sub _register {
     my ($hook, $info, $password, $search) = @_;
 
@@ -807,7 +820,7 @@ sub _register {
 
     my ($ok, $code, $message, $why) = $hook ? _register_hook($hook, $info) : 1;
     return (0, $code, $message, $why) if !$ok;
-    return (1, _hash_password($password), $message);
+    return (1, defined $password ? _hash_password($password) : undef, $message);
 }
 
 # POST something to the hook, signed. returns (1, ok, answer) for a JSON
@@ -1055,12 +1068,21 @@ sub min_password { aconf('register_min_password') || 8 }
 # may use * and ? wildcards.
 sub is_reserved {
     my $act_name = shift;
+    return 1 if is_oper_account($act_name);
     my @names = (
         '*Serv',
         conf('services', 'saslserv') || 'SaslServ',
         conf('services', 'nickserv') || 'NickServ',
         ref_to_list(aconf('register_reserved'))
     );
+    return irc_match($act_name, grep { defined && length } @names);
+}
+
+# true if an oper block gives oper to the account. unlike the other reserved
+# names, nothing overrides these: whoever got the account would be an oper.
+sub is_oper_account {
+    my $act_name = shift;
+    my @names;
     foreach my $oper_name ($conf->names_of_block('oper')) {
         my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
         push @names, ref_to_list($oper{account});
@@ -1068,11 +1090,18 @@ sub is_reserved {
     return irc_match($act_name, grep { defined && length } @names);
 }
 
-# true if the account is known here: a local password, a certificate, or
-# someone logged in to it right now.
+# true if the account has a row here: a local password, or one an oper
+# registered that hasn't been set up yet.
+sub has_row {
+    my $act_name = shift;
+    return $passwords->rows(account => $act_name)->count;
+}
+
+# true if the account is known here: a row here, a certificate, or someone
+# logged in to it right now.
 sub account_exists {
     my $act_name = shift;
-    return 1 if defined local_hash($act_name);
+    return 1 if has_row($act_name);
     return 1 if $table->rows(account => $act_name)->count;
     return scalar logged_in_users($act_name);
 }
@@ -1106,6 +1135,21 @@ sub hook_options {
     };
 }
 
+# with a directory, a name has to be checked against it before it's
+# registered here, or someone could register a directory account's name and
+# log in as it. that takes an LDAP lookup ($search, from ldap_search_options)
+# or, if $hook_will_do, the hook. returns why it can't be, if it can't.
+sub cant_ask_directory {
+    my ($search, $hook_will_do) = @_;
+    return if !has_directory() || $search;
+    return if $hook_will_do && length aconf('register_url');
+    return length aconf('ldap_url') ?
+        'ldap_bind_dn is not a DN names can be looked up at, and neither '.
+        'ldap_search_base nor register_url is set' :
+        'an OAuth provider is configured, and register_url is not set to '.
+        'check it for the name';
+}
+
 # true if this IP may register another account now.
 sub ip_may_register {
     my $ip = shift;
@@ -1137,16 +1181,10 @@ sub register_account {
         'Account registration is not available on this server')
         if !aconf('register');
 
-    # with a directory, a name has to be checked against it before it's
-    # registered here, or someone could register a directory account's name
-    # and log in as it. that takes an LDAP lookup or the hook.
+    # the directory has to be asked about the name.
     my $search = ldap_search_options();
-    if (has_directory() && !$search && !length aconf('register_url')) {
-        L(length aconf('ldap_url') ?
-          'Registration refused: ldap_bind_dn is not a DN names can be '.
-          'looked up at, and neither ldap_search_base nor register_url is set' :
-          'Registration refused: an OAuth provider is configured, and '.
-          'register_url is not set to check it for the name');
+    if (my $why = cant_ask_directory($search, 1)) {
+        L("Registration refused: $why");
         return $fail->(TEMPORARILY_UNAVAILABLE => $want,
             'Account registration is not available on this server');
     }
@@ -1375,7 +1413,12 @@ sub list_accounts {
     notice(account_list => $user->notice_info, $mask);
 
     my %acts;
-    $acts{ lc $_ }{password}++ for $passwords->rows->select('account');
+    foreach my $row ($passwords->rows->select_hash(qw(account hash setup setup_expires))) {
+        my $act = $acts{ lc $row->{account} } ||= {};
+        $act->{password}++ if defined $row->{hash};
+        $act->{setup} = $row->{setup_expires} > time ? 'pending' : 'expired'
+            if defined $row->{setup};
+    }
     $acts{ lc $_ }{certs}++    for $table->rows->select('account');
     $acts{ lc $_->{account}{name} }{online}++
         for grep { $_->{account} } $pool->all_users;
@@ -1386,6 +1429,7 @@ sub list_accounts {
         my $act = $acts{$name};
         my @how;
         push @how, 'password' if $act->{password};
+        push @how, "not set up, setup code $$act{setup}" if $act->{setup};
         push @how, $act->{certs} == 1 ?
             '1 certificate' : "$$act{certs} certificates"
             if $act->{certs};
@@ -1427,14 +1471,22 @@ sub show_account {
 
     # the account's own details, then the directory, then the network.
     my @before = ("Account \2$act_name\2");
-    if (%pw && length $pw{ip}) {
+    if (%pw && length $pw{by}) {
+        push @before, 'Registered: '.fmt_time($pw{added})." by $pw{by}";
+    }
+    elsif (%pw && length $pw{ip}) {
         push @before, 'Registered: '.fmt_time($pw{added})." from $pw{ip}";
     }
     elsif (%pw) {
         push @before, 'Local password since: '.fmt_time($pw{added});
     }
-    else {
-        push @before, 'Local password: none';
+    if (!defined $pw{hash}) {
+        push @before, 'Local password: '.(
+            !defined $pw{setup}             ? 'none' :
+            $pw{setup_expires} > time       ?
+                'not set; setup code good until '.fmt_time($pw{setup_expires}) :
+                'not set; setup code expired '.fmt_time($pw{setup_expires})
+        );
     }
     push @before, 'Password changed: '.fmt_time($pw{changed})
         if %pw && $pw{changed} && $pw{changed} != ($pw{added} // 0);
@@ -1474,10 +1526,10 @@ sub show_account {
 # is asked to remove it from the directory too.
 sub delete_account {
     my ($user, $act_name, $say) = @_;
-    my $had_password = defined local_hash($act_name);
+    my $had_row = has_row($act_name);
     my $certs = $table->rows(account => $act_name)->count;
     my @users = logged_in_users($act_name);
-    if (!$had_password && !$certs && !@users) {
+    if (!$had_row && !$certs && !@users) {
         $say->("No account \2$act_name\2 is known here");
         return;
     }
@@ -1576,6 +1628,206 @@ sub logout_deleted {
     }
 }
 
+#################
+### FREGISTER ###
+################################################################################
+
+# days a setup code works for.
+sub setup_days { aconf('setup_code_days') // 7 }
+
+# FREGISTER <account> [email]
+sub ucmd_fregister {
+    my ($user, $event, $act_name, $email) = @_;
+    return fregister_account($user, $act_name, $email, replier($user));
+}
+
+# an oper registers an account for someone. it goes through the same checks
+# as REGISTER, except the per-address limits; opers with fregister_reserved
+# may also take reserved and recently deleted names, but not those oper blocks
+# give oper to, and nothing overrides a name the directory has.
+#
+# the account gets no password. its owner sets one with a one-time setup code
+# (NickServ SETPASS) that the oper hands on. if logins go through a directory
+# and the registration hook answered with a message (its setup link), that's
+# handed on instead. an account registered this way and never set up gets a
+# new code if it's registered again.
+sub fregister_account {
+    my ($user, $want, $email, $say) = @_;
+    my $by = $user->notice_info." on $$user{server}{name}";
+    my $override = $user->has_flag('fregister_reserved');
+    my $fail = sub { $say->(shift); return };
+
+    my $act_name = valid_account($want);
+    return $fail->('Account names may only have letters, numbers, ".", "_" '.
+        'and "-", up to 64 characters')
+        if !$act_name;
+    $email = undef if !length $email || $email eq '*';
+    return $fail->('That is not a valid email address')
+        if defined $email && $email !~ m/^[^\s\@]+\@[^\s\@]+\.[^\s\@]+$/;
+
+    # one registered this way that was never set up: a new code.
+    my %row = $passwords->row(account => $act_name)->select_hash;
+    my $again = %row && !defined $row{hash} && defined $row{setup};
+
+    # the name.
+    return $fail->("\2$act_name\2 is named in an oper block, so it can't be ".
+        'registered from IRC')
+        if !$again && is_oper_account($act_name);
+    return $fail->("\2$act_name\2 is reserved. The \2fregister_reserved\2 ".
+        'oper flag overrides that')
+        if !$again && !$override && is_reserved($act_name);
+    return $fail->("\2$act_name\2 already exists")
+        if $registering{$act_name} || (!$again && account_exists($act_name));
+    return $fail->("\2$act_name\2 was deleted recently and can't be ".
+        "registered yet. The \2fregister_reserved\2 oper flag overrides that")
+        if !$again && !$override && is_held($act_name);
+
+    # the code is used with NickServ SETPASS.
+    return $fail->("$act_name would need a setup code, but there's no ".
+        'NickServ here to use it with')
+        if !$nickserv && (!has_directory() || !hook_options() || $again);
+
+    # the directory has to be asked about the name. a new code doesn't go to
+    # the hook again, which has already said yes to the name.
+    my $hook   = $again ? undef : hook_options();
+    my $search = ldap_search_options();
+    if (my $why = cant_ask_directory($search, !$again)) {
+        L("Registration of $act_name by $by refused: $why");
+        return $fail->("\2$act_name\2 can't be registered: the directory ".
+            "can't be asked about the name. The log says why");
+    }
+
+    my $info = {
+        account => $act_name,
+        email   => $email,
+        ip      => undef,
+        server  => $me->name,
+        by      => $by
+    };
+    $registering{$act_name} = 1;
+    work(register => [ $hook, $info, undef, $search ], sub {
+        my ($err, $ok, $code, $message, $why) = @_;
+        delete $registering{$act_name};
+
+        # it didn't work out, or someone else got there first.
+        my %now = $passwords->row(account => $act_name)->select_hash;
+        my $changed = $again ?
+            !(%now && !defined $now{hash} && defined $now{setup}) :
+            account_exists($act_name);
+        if ($err || !$ok || $changed) {
+            $code = $err ? 'TEMPORARILY_UNAVAILABLE' :
+                !$ok ? $code : 'ACCOUNT_EXISTS';
+            L("Registration of $act_name by $by failed: $code".
+                ($why ? " ($why)" : ''));
+            return $say->("Can't register \2$act_name\2: ".(
+                length $message                ? clean_message($message) :
+                $code eq 'ACCOUNT_EXISTS'      ? 'That account already exists' :
+                $code eq 'TEMPORARILY_UNAVAILABLE' ?
+                    'The directory or registration hook could not be asked' :
+                    'The account could not be registered'
+            ));
+        }
+
+        # the hook's link is enough if the directory is where they'll log in.
+        # otherwise they need a code to set a local password with.
+        my $link = clean_message($message);
+        my $setup_code = length $link && has_directory() ? undef :
+            unpack('H*', utils::random_bytes(10));
+        my $expires = time + setup_days() * 86400;
+        my %setup = defined $setup_code ? (
+            setup         => sha256_hex($setup_code),
+            setup_expires => $expires
+        ) : ();
+
+        if ($again) {
+            $passwords->rows(account => $act_name)->update(
+                %setup,
+                defined $email ? (email => $email) : ()
+            );
+        }
+        else {
+            $passwords->insert(
+                account => $act_name,
+                email   => $email,
+                added   => time,
+                by      => $by,
+                %setup
+            );
+            $deleted->rows(account => $act_name)->delete;
+        }
+        my $how = $again ? 'new setup code' :
+            defined $setup_code ? 'setup code' : 'setup link from the hook';
+        notice(account_fregister => $user->notice_info, $act_name, $how);
+
+        $say->($again ? "New setup code for \2$act_name\2; the old one no ".
+            'longer works' : "Account \2$act_name\2 registered");
+        $say->("The registration hook says: $link")
+            if length $link;
+        $say->("Setup code: \2$setup_code\2, good until ".fmt_time($expires).
+            ". Give it to the account's owner, who sets a password with ".
+            "\2/msg $$nickserv{nick} SETPASS $act_name $setup_code ".
+            "<password>\2")
+            if defined $setup_code && $nickserv;
+    });
+    return 1;
+}
+
+# SETPASS <account> <code> <password>
+# the owner of an account an oper registered sets its password with the
+# setup code, and is logged in to it.
+sub set_up_account {
+    my ($user, $act_name, $code, $password, $say) = @_;
+    $act_name = valid_account($act_name);
+    my ($setup, $expires) = $act_name ?
+        $passwords->row(account => $act_name)->select('setup', 'setup_expires') :
+        ();
+    if (!defined $setup || sha256_hex(lc($code // '')) ne $setup) {
+        $say->('That is not a setup code for that account');
+        return;
+    }
+    if (($expires // 0) <= time) {
+        $say->('That setup code has expired. Ask an IRC operator for a new one');
+        return;
+    }
+    if (length $password < min_password()) {
+        $say->('Passwords must be at least '.min_password().' characters');
+        return;
+    }
+    weaken(my $weak = $user);
+    work(hash_password => [ $password ], sub {
+        my ($err, $hash) = @_;
+        if ($err) {
+            $say->("Your password couldn't be set. Try again later");
+            return;
+        }
+
+        # the code may have been used, replaced or deleted meanwhile.
+        my ($now) = $passwords->row(account => $act_name)->select('setup');
+        if (!defined $now || $now ne $setup) {
+            $say->('That is not a setup code for that account');
+            return;
+        }
+        $passwords->rows(account => $act_name)->update(
+            hash          => $hash,
+            changed       => time,
+            setup         => undef,
+            setup_expires => undef
+        );
+        $deleted->rows(account => $act_name)->delete;
+        my $user = $weak;
+        notice(account_setup => $act_name,
+            $user ? $user->notice_info : 'someone who has since left');
+        return if !$user;
+
+        # log in, as SASL would.
+        $say->("The password for \2$act_name\2 is set. You are now logged in");
+        my $old = $user->{account} ? lc $user->{account}{name} : '';
+        return login_conn($user->conn, $act_name) if $user->conn;
+        $user->do_login($act_name) if $old ne $act_name;
+    });
+    return 1;
+}
+
 ################
 ### NICKSERV ###
 ################################################################################
@@ -1655,9 +1907,10 @@ sub on_nickserv_privmsg {
                     force => 1) if $weak;
                 return;
             }
-            if (defined local_hash($act)) {
+            if (has_row($act)) {
                 $passwords->rows(account => $act)->update(
-                    hash => $hash, changed => time
+                    hash => $hash, changed => time,
+                    setup => undef, setup_expires => undef
                 );
             }
             else {
@@ -1669,6 +1922,28 @@ sub on_nickserv_privmsg {
                 "The password for \2$act\2 has been changed",
                 force => 1) if $weak;
         });
+    }
+
+    # SETPASS <account> <code> <password>, with the code from FREGISTER
+    if ($cmd eq 'SETPASS') {
+        my ($act, $code, $password) = @args;
+        my $say = replier($source, 1);
+        return $say->("Usage: \2SETPASS <account> <setup code> <password>\2")
+            if !length $password;
+        return set_up_account($source, $act, $code, $password, $say);
+    }
+
+    # FREGISTER <account> [email], for opers
+    my $can_fregister = $source->is_mode('ircop') &&
+        $source->has_flag('fregister');
+    if ($cmd eq 'FREGISTER') {
+        my ($act, $email) = @args;
+        my $say = replier($source, 1);
+        return $say->("You need the \2fregister\2 oper flag for FREGISTER")
+            if !$can_fregister;
+        return $say->("Usage: \2FREGISTER <account> [email]\2")
+            if !length $act;
+        return fregister_account($source, $act, $email, $say);
     }
 
     # DROP <account> <password>, for the account's owner
@@ -1697,9 +1972,15 @@ sub on_nickserv_privmsg {
         "You must be logged in.");
     $reply->("\2DROP <account> <password>\2 deletes your account. ".
         "You must be logged in to it.");
+    $reply->("\2SETPASS <account> <setup code> <password>\2 sets the ".
+        "password of an account an IRC operator registered for you, and ".
+        "logs you in.");
     $reply->("\2LIST [mask]\2, \2INFO <account>\2 and \2DROP <account>\2 ".
         "list, show and delete accounts.")
         if $is_admin;
+    $reply->("\2FREGISTER <account> [email]\2 registers an account for ".
+        "someone, who sets its password with the setup code you're given.")
+        if $can_fregister;
     $reply->("Clients can also use \2REGISTER\2 (draft/account-registration)".
         ", and \2CERTFP\2 to log in with a TLS certificate.");
 }

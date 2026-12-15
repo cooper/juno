@@ -561,6 +561,10 @@ they need is configured.
         # it be registered at once.
         delete_hold = 30
 
+        # Days the setup code of an account an oper registered (FREGISTER)
+        # works for.
+        setup_code_days = 7
+
 Account names are what the identity provider calls them, lowercased: letters,
 numbers, `.`, `_` and `-`. `oauth_allowed_clients` is optional, but without it
 any token the provider issued to any client is accepted. Keep this file
@@ -576,8 +580,9 @@ without regard to case. Besides those, anything matching `*Serv`, the
 services' nicks (`saslserv` and `nickserv`) and every account listed in an
 [oper block](#irc-operators) are reserved, so nobody can pose as a service or
 register their way into oper. An account that already has a local
-password, a certificate fingerprint, or someone logged in to it can't be
-registered again.
+password (or was registered by an oper and is waiting to be set up), a
+certificate fingerprint, or someone logged in to it can't be registered
+again.
 
 With an LDAP server or OAuth provider configured, a name also has to be
 checked against that directory before it's registered here. Otherwise someone
@@ -624,8 +629,11 @@ storing anything, from the Account worker:
 
     {"account":"alice","action":"register","email":"alice@example.org","ip":"127.0.0.1","server":"irc.example.org"}
 
-`email` is `null` if none was given. The password is never sent. Check the
-signature before trusting the request. The hook answers with JSON:
+`email` is `null` if none was given. The password is never sent. For an
+account an oper [registers for someone](modules.md#registering-for-someone),
+`ip` is `null` and `by` says who: `"by":"nick (ident@host) on server"`. If
+logins go through a directory, the hook's `message` is handed to the oper as
+the account's setup link. Check the signature before trusting the request. The hook answers with JSON:
 
     {"ok": true, "message": "Finish setting up your account at https://example.org/welcome"}
     {"ok": false, "code": "ACCOUNT_EXISTS", "message": "That name is taken"}
