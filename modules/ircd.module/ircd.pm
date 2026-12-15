@@ -74,6 +74,7 @@ sub init {
     &load_dependencies;     # load or reload all dependency packages
     &setup_config;          # parse the configuration
     &setup_logging;         # open the logging handle
+    check_conf_mode();      # warn if secrets are readable by others
 
     # PHASE 5: Server creation
     #
@@ -393,6 +394,30 @@ sub setup_config {
 
     $conf = $new_conf;
     return 1;
+}
+
+# warn if a configuration file, or a file it includes, can be read by group or
+# others. they hold passwords and secrets (send_password, oauth_client_secret).
+sub check_conf_mode {
+    my ($file, $seen) = @_;
+    $file //= "$::run_dir/etc/ircd.conf";
+    $seen ||= {};
+    return if $seen->{$file}++;
+    my @stat = stat $file or return;
+    require File::Basename;
+    if ($stat[2] & 044) {
+        my $msg = sprintf '%s is readable by %s (mode %04o); it may hold '.
+            'passwords and secrets, so run: chmod 600 %s', $file,
+            ($stat[2] & 004 ? 'everyone' : 'its group'), $stat[2] & 07777,
+            $file;
+        L($msg);
+    }
+    open my $fh, '<', $file or return;
+    while (<$fh>) {
+        next if !m/^\s*\[\s*include\s*:\s*(.+?)\s*\]/;
+        check_conf_mode(File::Basename::dirname($file)."/$1", $seen);
+    }
+    close $fh;
 }
 
 # setup logging handle
@@ -1110,6 +1135,7 @@ sub rehash {
     setup_sockets();
     add_internal_user_modes();
     add_internal_channel_modes();
+    check_conf_mode();
 
     $pool->fire('rehash_success');
     $pool->fire('rehash_after');

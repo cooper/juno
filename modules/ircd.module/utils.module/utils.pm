@@ -365,6 +365,72 @@ sub crypt {
 
 }
 
+# true if a password given by a client matches one from the configuration,
+# whose 'encryption' is $crypt. 'argon2id' and 'pbkdf2' mean a salted hash
+# from hash_password() (bin/mkpasswd makes them); anything else is in %crypts.
+sub check_password {
+    my ($given, $stored, $crypt) = @_;
+    return if !defined $given || !defined $stored || !defined $crypt;
+    return verify_password($stored, $given)
+        if $crypt eq 'argon2id' || $crypt eq 'pbkdf2';
+    my $got = utils::crypt($given, $crypt);
+    return if !defined $got;
+    return length $got == length $stored && ($got ^ $stored) !~ m/[^\0]/;
+}
+
+# a password hash as a PHC string. Argon2id if Crypt::Argon2 is installed,
+# otherwise PBKDF2-HMAC-SHA256.
+sub hash_password {
+    my $password = shift;
+    my $salt = random_bytes(16);
+    if (eval { require Crypt::Argon2; 1 }) {
+        return Crypt::Argon2::argon2id_pass($password, $salt, 3, '64M', 1, 32);
+    }
+    require MIME::Base64;
+    my $i = 600_000;
+    my $dk = _pbkdf2($password, $salt, $i);
+    my ($s64, $d64) =
+        map { (my $b = MIME::Base64::encode_base64($_, '')) =~ s/=+$//; $b }
+        $salt, $dk;
+    return "\$pbkdf2-sha256\$i=$i\$$s64\$$d64";
+}
+
+# true if the password matches a hash from hash_password().
+sub verify_password {
+    my ($hash, $password) = @_;
+    if ($hash =~ m/^\$argon2id\$/) {
+        return if !eval { require Crypt::Argon2; 1 };
+        return Crypt::Argon2::argon2id_verify($hash, $password);
+    }
+    my ($i, $s64, $d64) =
+        $hash =~ m/^\$pbkdf2-sha256\$i=(\d+)\$([^\$]+)\$([^\$]+)$/ or return;
+    require MIME::Base64;
+    my $want = MIME::Base64::decode_base64($d64);
+    my $got  = _pbkdf2($password, MIME::Base64::decode_base64($s64), $i);
+    return length $got == length $want && ($got ^ $want) !~ m/[^\0]/;
+}
+
+# PBKDF2-HMAC-SHA256 (RFC 8018), one 32-byte block.
+sub _pbkdf2 {
+    my ($password, $salt, $i) = @_;
+    require Digest::SHA;
+    my $u = Digest::SHA::hmac_sha256($salt.pack('N', 1), $password);
+    my $dk = $u;
+    for (2 .. $i) {
+        $u = Digest::SHA::hmac_sha256($u, $password);
+        $dk ^= $u;
+    }
+    return $dk;
+}
+
+sub random_bytes {
+    my $n = shift;
+    open my $fh, '<:raw', '/dev/urandom' or die "can't open /dev/urandom: $!\n";
+    read($fh, my $bytes, $n) == $n or die "can't read /dev/urandom\n";
+    close $fh;
+    return $bytes;
+}
+
 # alphabet notation to integer.
 sub a2n {
     my $n = 0;

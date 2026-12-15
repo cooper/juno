@@ -125,6 +125,19 @@ The password for the default oper account `admin` is `k`. You'll want to change 
 The config is for the most part self-explanatory, but the [configuration spec](doc/config.md)
 has all the details.
 
+The configuration holds passwords and secrets (`send_password`,
+`oauth_client_secret`, oper passwords), so make it readable only by the user
+juno runs as:
+
+```
+chmod 600 etc/ircd.conf
+```
+
+Do the same for any file it includes. juno logs a warning at start-up and on
+rehash if `ircd.conf` or an included file can be read by its group or by
+everyone. For oper passwords, use `./juno mkpasswd` and pick the salted hash
+(`argon2id`, or `pbkdf2` without Crypt::Argon2).
+
 Note that, because juno ships with a configuration suitable for fiddling, the
 default values in the `limit` block are rather low. A production IRC server may
 require higher limits on connection and client count, for example.
@@ -173,7 +186,10 @@ usage: ./juno [action]
   the code (see [Upgrading](#upgrading)).
 
 * __mkpasswd__: Runs the script for generating encrypted passwords for use in
-  oper and connect blocks in the server configuration.
+  oper and connect blocks in the server configuration. It reads the password
+  without echoing it. Its default is a salted, slow hash (`argon2id` or
+  `pbkdf2`), which oper blocks accept; connect blocks still take only the
+  unsalted ones.
 
 * __dev__: Includes a number of subcommand tools for developers; see
   `./juno dev help`.
