@@ -589,10 +589,18 @@ sub setup_sockets {
         }
     }
 
-    # reconfigure existing notifiers.
+    # reconfigure the streams of existing connections. only those: the loop
+    # holds other streams too (a module's worker processes answer over some),
+    # and giving one of them a connection's handlers cuts it off.
+    foreach my $conn ($pool->connections) {
+        my $stream = $conn->{stream};
+        configure_stream($stream)
+            if blessed $stream && $stream->isa('IO::Async::Stream');
+    }
+
+    # reconfigure existing listeners and timers.
     foreach ($loop->notifiers) {
         configure_listener($_) if $_->isa('IO::Async::Listener');
-        configure_stream($_)   if $_->isa('IO::Async::Stream');
 
         # dead timer.
         if ($_->isa('IO::Async::Timer::Periodic')) {
