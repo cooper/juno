@@ -557,6 +557,10 @@ they need is configured.
         register_secret  = 'the hook secret'   # HMAC-SHA256 key
         register_timeout = 10                  # seconds to wait for the hook
 
+        # Days a deleted account's name can't be registered again. 0 lets
+        # it be registered at once.
+        delete_hold = 30
+
 Account names are what the identity provider calls them, lowercased: letters,
 numbers, `.`, `_` and `-`. `oauth_allowed_clients` is optional, but without it
 any token the provider issued to any client is accepted. Keep this file
@@ -618,7 +622,7 @@ storing anything, from the Account worker:
     Content-Type: application/json
     X-Juno-Signature: sha256=<hex HMAC-SHA256 of the body, keyed with register_secret>
 
-    {"account":"alice","email":"alice@example.org","ip":"127.0.0.1","server":"irc.example.org"}
+    {"account":"alice","action":"register","email":"alice@example.org","ip":"127.0.0.1","server":"irc.example.org"}
 
 `email` is `null` if none was given. The password is never sent. Check the
 signature before trusting the request. The hook answers with JSON:
@@ -634,6 +638,17 @@ it `message` (if any) as a notice. On `"ok": false`, `code` is sent as a
 with `message` as its description. If the hook can't be reached, times out
 or doesn't answer with JSON, registration fails with `TEMPORARILY_UNAVAILABLE`.
 juno never falls back to registering the account locally only.
+
+When an account is [deleted](modules.md#administration), the same URL gets
+a request to remove it, signed the same way:
+
+    {"account":"alice","action":"delete","server":"irc.example.org"}
+
+Answer `{"ok": true}` once it's gone from the directory, or `{"ok": false,
+"message": "why not"}` to leave it there. The account is deleted from juno
+either way, first; the hook's answer only decides what the oper is told about
+the directory. **A hook must check `action`**: one written before deletion
+existed would read a delete request as a registration.
 
 ## Listening
 

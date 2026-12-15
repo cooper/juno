@@ -33,13 +33,14 @@ trap 'exit 1' INT TERM
 # free ports: a client and a server port for each server, a TS6 port and a
 # TLS client port; then c.test's client, server and TS6 ports, and the fake
 # LDAP server and token endpoint that its accounts are checked against; then
-# d.test's client, server and TLS ports and its fake registration hook
+# d.test's client, server and TLS ports and its fake registration hook; then
+# e.test's client and server ports
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
     C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
-    D_CLIENT D_SERVER D_SSL HOOK_PORT <<EOF
+    D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(15)]
+socks = [socket.socket() for _ in range(17)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -170,10 +171,11 @@ sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
     auto_timer       = 3' '' Configuration::Set
 
-# c.test isn't linked to the others. it is its own SASL agent (Account),
+# c.test isn't linked to a.test or b.test. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
 # it also keeps permanent channels, which a test restarts it to check.
-setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
+# e.test, below, links to it.
+setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "ts6port = [ $C_TS6 ]" 'Account
     Channel::Permanent' \
 "[ accounts ]
     ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'
@@ -211,7 +213,17 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
     register_timeout = 2
     register_per_ip  = 2"
 
-export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT"
+# e.test is an ordinary server linked to c.test, so c.test's accounts are used
+# from another server too. like c.test, it opers carol by account.
+setup e 4 "$E_CLIENT" "$E_SERVER" c "$C_SERVER" 'autoconnect
+    auto_timer       = 3' '' '' \
+"[ oper: byaccount ]
+    class   = 'netadmin'
+    host    = [ '*@*' ]
+    account = [ 'carol' ]
+    flags   = [ 'all' ]"
+
+export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT" JUNO_TEST_E="$E_CLIENT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
