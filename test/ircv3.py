@@ -3074,6 +3074,7 @@ def account_register_nickserv():
     c.send('PRIVMSG NickServ :REGISTER nickserv-pw-1')
     l = c.wait('NOTICE')
     assert 'registered' in l and 'NickServ!' in l, l
+    assert f'\x02{c.nick.lower()}\x02' in l, f'the bold was lost: {l!r}'
     c.send(f'WHOIS {c.nick}')
     assert params_of(c.wait(' 330 '))[2] == c.nick.lower()
     assert plain_ok(C_PORT, c.nick, 'nickserv-pw-1')
@@ -3084,9 +3085,40 @@ def account_register_nickserv():
     assert plain_ok(C_PORT, c.nick, 'nickserv-pw-2')
     assert not plain_ok(C_PORT, c.nick, 'nickserv-pw-1')
 
+    # the whole rest of the line is the password, not its first word
+    c.send('PRIVMSG NickServ :SET PASSWORD nickserv-pw-3 with  more ')
+    l = c.wait('NOTICE', t=8)
+    assert 'changed' in l, l
+    assert plain_ok(C_PORT, c.nick, 'nickserv-pw-3 with  more')
+    assert not plain_ok(C_PORT, c.nick, 'nickserv-pw-3')
+
     d = client('ns', C_PORT)
     d.send('PRIVMSG NickServ :SET PASSWORD whatever-pw')
     assert 'logged in' in d.wait('NOTICE')
+
+    # REGISTER: with no email, the password can have spaces
+    e = client('ns', C_PORT)
+    e.send('PRIVMSG NickServ :REGISTER nickserv-pw-4 has spaces')
+    assert 'registered' in e.wait('NOTICE'), e.log[-3:]
+    assert plain_ok(C_PORT, e.nick, 'nickserv-pw-4 has spaces')
+    assert not plain_ok(C_PORT, e.nick, 'nickserv-pw-4')
+
+    # a password and an email
+    f = client('ns', C_PORT)
+    f.send('PRIVMSG NickServ :REGISTER nickserv-pw-5 someone@example.org')
+    assert 'registered' in f.wait('NOTICE'), f.log[-3:]
+    assert plain_ok(C_PORT, f.nick, 'nickserv-pw-5')
+
+    # with spaces and an email, or the two the wrong way around, there's no
+    # telling where the password ends. nothing is registered.
+    for args in ('nickserv-pw-6 has spaces someone@example.org',
+                 'someone@example.org nickserv-pw-6'):
+        g = client('ns', C_PORT)
+        g.send(f'PRIVMSG NickServ :REGISTER {args}')
+        l = g.wait('NOTICE')
+        assert 'REGISTER * <email>' in l, f'{args}: {l}'
+        g.send(f'WHOIS {g.nick}')
+        assert not find(g.read(1), lambda l: ' 330 ' in l), f'{args}: registered'
 
     if C_LOG:
         with open(C_LOG, 'rb') as fh:
