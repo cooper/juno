@@ -31,14 +31,21 @@ jobs:
           git submodule update -q --init --force
           git log -1 --format='%h %s'
 
-      # Net::SSLeay doesn't build against OpenSSL 4 yet, so it's pointed at OpenSSL 3
+      # Net::SSLeay doesn't build against OpenSSL 4 yet, so it's pointed at OpenSSL 3.
+      # macOS's own perl keeps its headers in the SDK; MakeMaker knows that, but
+      # Dist::Build (Crypt::Argon2) doesn't, so the compiler is told via CPATH.
       - name: Install the Perl modules
         run: |
           deps="$HOME/.cache/juno-perl"
           if command -v brew >/dev/null && brew --prefix openssl@3 >/dev/null 2>&1; then
             export OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           fi
+          core="$(perl -MConfig -e 'print $Config{archlibexp}')/CORE"
+          if [ ! -f "$core/EXTERN.h" ] && command -v xcrun >/dev/null; then
+            export CPATH="$(xcrun --show-sdk-path)$core"
+          fi
           cpanm -q --notest -L "$deps" --installdeps .
+          cpanm -q --notest -L "$deps" Crypt::Argon2
           ln -sfn "$deps" local
 
       - name: Integration tests

@@ -32,12 +32,14 @@ trap 'exit 1' INT TERM
 
 # free ports: a client and a server port for each server, a TS6 port and a
 # TLS client port; then c.test's client, server and TS6 ports, and the fake
-# LDAP server and token endpoint that its accounts are checked against
+# LDAP server and token endpoint that its accounts are checked against; then
+# d.test's client, server and TLS ports and its fake registration hook
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
-    C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT <<EOF
+    C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
+    D_CLIENT D_SERVER D_SSL HOOK_PORT <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(11)]
+socks = [socket.socket() for _ in range(15)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -46,6 +48,7 @@ EOF
 # the TLS port needs IO::Async::SSL and certificates: one for the server, and
 # a client certificate for SASL EXTERNAL. without them, those tests are skipped.
 A_LISTEN="ts6port = [ $A_TS6 ]"
+D_LISTEN=
 if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     mkdir -p "$WORK/ssl"
     for c in server client; do
@@ -54,7 +57,9 @@ if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     done
     A_LISTEN="$A_LISTEN
     sslport = [ $A_SSL ]"
+    D_LISTEN="sslport = [ $D_SSL ]"
     export JUNO_TEST_A_SSL="$A_SSL" JUNO_TEST_SSL_DIR="$WORK/ssl"
+    export JUNO_TEST_D_SSL="$D_SSL"
 fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
@@ -168,6 +173,10 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
     oauth_client_id      = 'juno'
     oauth_client_secret  = 'juno-secret'
     oauth_allowed_clients = [ 'juno', 'webapp' ]
+    register             = on
+    register_tls_only    = off
+    register_per_ip      = 1000
+    register_reserved    = [ 'reserved', 'staff-*' ]
 [ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]
@@ -179,6 +188,17 @@ setup c 2 "$C_CLIENT" "$C_SERVER" nowhere 1 '' "ts6port = [ $C_TS6 ]" 'Account
     account = [ 'dave' ]
     flags   = [ 'all' ]"
 
+# d.test isn't linked either. its Account has no identity provider at all,
+# only local passwords, and registrations go through a fake hook.
+setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
+"[ accounts ]
+    register         = on
+    register_url     = 'http://127.0.0.1:$HOOK_PORT/register'
+    register_secret  = 'hook-secret'
+    register_timeout = 2
+    register_per_ip  = 2"
+
+export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"

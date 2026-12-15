@@ -84,6 +84,9 @@ automatically:
 cpanm -L local --installdeps .
 ```
 
+The Account module hashes local passwords with Argon2id if `Crypt::Argon2` is
+installed (`cpanm -L local Crypt::Argon2`), and with PBKDF2 otherwise.
+
 Once you've installed the appropriate Perl packages, **clone the repository**:
 
 ```bash

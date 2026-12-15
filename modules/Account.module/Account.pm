@@ -6,20 +6,23 @@
 # @package:         'M::Account'
 # @description:     'built-in account services backed by an identity provider'
 #
-# @depends.bases+   'AddUser', 'UserCommands', 'UserNumerics'
+# @depends.bases+   'AddUser', 'UserCommands', 'UserNumerics', 'RegistrationCommands', 'Capabilities'
 # @depends.modules+ 'SASL'
 #
 # @author.name:     'Mitchell Cooper'
 # @author.website:  'https://github.com/cooper'
 #
-# This module makes juno its own SASL agent. Accounts are not stored here;
-# they live in an identity provider, so people use the same account and
-# credentials everywhere and nobody keeps a separate IRC password. juno only
-# checks credentials against it:
+# This module makes juno its own SASL agent. Accounts can live in an identity
+# provider, so people use the same account and credentials everywhere, or
+# have a local password stored here (as a slow hash), or both:
 #
-#   PLAIN         LDAP simple bind as the account (an application password)
+#   PLAIN         the local password, then an LDAP simple bind as the account
 #   OAUTHBEARER   OAuth 2.0 token introspection (RFC 7628, RFC 7662)
 #   EXTERNAL      TLS client certificate fingerprints, added with CERTFP
+#
+# Accounts can be registered from IRC with draft/account-registration
+# (REGISTER) or NickServ REGISTER. An optional hook (register_url) creates
+# them in an outside directory too.
 #
 # The agent is a virtual user (SaslServ by default) with umode +S. Clients on
 # this server talk to it directly. Clients on other servers reach it the usual
@@ -34,17 +37,22 @@ use 5.010;
 
 use MIME::Base64;
 use IO::Async::Function;
+use Digest::SHA qw(hmac_sha256 hmac_sha256_hex);
 use Scalar::Util qw(weaken);
-use utils qw(conf broadcast);
+use utils qw(conf broadcast ref_to_list irc_match);
 
 our ($api, $mod, $pool, $conf, $me);
 
 our (
     $agent,         # the SaslServ virtual user
+    $nickserv,      # the NickServ virtual user, if the nick was free
     $worker,        # IO::Async::Function which talks to the identity provider
     $table,         # Evented::Database certfp table
+    $passwords,     # Evented::Database local password table
     %mechanisms,    # mechanism name => { start, data }
-    %sessions       # client UID => session hash
+    %sessions,      # client UID => session hash
+    %registering,   # account name => true while a registration is underway
+    %registered_by  # IP => [ times of recent registrations ]
 );
 
 our %user_numerics = (
@@ -67,17 +75,37 @@ my @certfp_format = (
     added   => 'INTEGER'                # UNIX time added
 );
 
+# Evented::Database password table format
+my @password_format = (
+    account => 'TEXT COLLATE NOCASE',   # account name
+    hash    => 'TEXT',                  # PHC string: $argon2id$... or $pbkdf2-sha256$...
+    email   => 'TEXT',                  # email given at registration, if any
+    added   => 'INTEGER',               # UNIX time registered
+    changed => 'INTEGER'                # UNIX time the password last changed
+);
+
+# FAIL REGISTER codes a registration hook may answer with
+my %hook_codes = map { $_ => 1 } qw(
+    ACCOUNT_EXISTS BAD_ACCOUNT_NAME WEAK_PASSWORD UNACCEPTABLE_PASSWORD
+    INVALID_EMAIL UNACCEPTABLE_EMAIL TEMPORARILY_UNAVAILABLE
+);
+
 sub init {
 
     # certificate fingerprints for EXTERNAL.
     $table = $conf->table('account_certfps')                or return;
     $table->create_or_alter(@certfp_format);
 
-    # the worker which talks to the identity provider. it runs in its own
-    # process so a slow LDAP server or token endpoint never blocks the ircd.
+    # local password hashes for PLAIN.
+    $passwords = $conf->table('account_passwords')          or return;
+    $passwords->create_or_alter(@password_format);
+
+    # the worker which talks to the identity provider and hashes passwords.
+    # it runs in its own process so a slow LDAP server, token endpoint or
+    # registration hook never blocks the ircd.
     $worker = IO::Async::Function->new(
         code         => \&_worker,
-        max_workers  => 2,
+        max_workers  => 4,
         idle_timeout => 60
     );
     $::loop->add($worker);
@@ -87,6 +115,28 @@ sub init {
 
     # the agent. it must exist before SASL looks for it.
     create_agent()                                          or return;
+
+    # NickServ, for clients without draft/account-registration.
+    create_nickserv();
+
+    # registration with draft/account-registration.
+    if (aconf('register')) {
+        $mod->register_capability('draft/account-registration',
+            value => registration_cap_value()
+        ) or return;
+        $mod->register_registration_command(
+            name       => 'REGISTER',
+            code       => \&rcmd_register,
+            after_reg  => 1,
+            parameters => 3
+        ) or return;
+        $mod->register_registration_command(
+            name       => 'VERIFY',
+            code       => \&rcmd_verify,
+            after_reg  => 1,
+            parameters => 2
+        ) or return;
+    }
 
     # sessions die with their connections.
     $pool->on('connection.done' => \&on_conn_done, 'account.sessions');
@@ -111,21 +161,24 @@ sub void {
 # config shortcut
 sub aconf { conf('accounts', @_) }
 
+# an on/off option. off reads as undef, the same as unset, so look for the key.
+sub aconf_bool {
+    my ($key, $default) = @_;
+    my %block = $conf->hash_of_block('accounts');
+    return exists $block{$key} ? $block{$key} : $default;
+}
+
 # true if a mechanism can be offered.
 sub add_mechanisms {
     %mechanisms = ();
 
-    # PLAIN needs an LDAP server and Net::LDAP.
-    if (length aconf('ldap_url')) {
-        if (eval { require Net::LDAP; 1 }) {
-            $mechanisms{PLAIN} = {
-                start => \&plain_start,
-                data  => \&plain_data
-            };
-        }
-        else {
-            L('PLAIN is not offered because Net::LDAP is not installed');
-        }
+    # PLAIN checks local passwords, then LDAP if there's an LDAP server.
+    $mechanisms{PLAIN} = {
+        start => \&plain_start,
+        data  => \&plain_data
+    };
+    if (length aconf('ldap_url') && !eval { require Net::LDAP; 1 }) {
+        L('PLAIN only checks local passwords: Net::LDAP is not installed');
     }
 
     # OAUTHBEARER needs a token introspection endpoint.
@@ -137,7 +190,7 @@ sub add_mechanisms {
     }
 
     # EXTERNAL is on unless disabled.
-    if (aconf('certfp') // 1) {
+    if (aconf_bool(certfp => 1)) {
         $mechanisms{EXTERNAL} = {
             start => \&external_start,
             data  => \&external_data
@@ -470,19 +523,34 @@ sub plain_data {
         return;
     }
 
-    # bind as the account.
-    ask($s, ldap_bind => [ ldap_options(), $act_name, $password ], sub {
+    # the local password, then a bind as the account.
+    my $hash = local_hash($act_name);
+    my $ldap = ldap_options();
+    if (!defined $hash && !$ldap) {
+        fail($s, 'no such account');
+        return;
+    }
+    ask($s, check_password => [ $hash, $ldap, $act_name, $password ], sub {
         my ($ok, $why) = @_;
         return $ok ? succeed($s, $act_name) : fail($s, $why);
     });
 }
 
+# the local password hash for an account, if it has one.
+sub local_hash {
+    my $act_name = shift;
+    my ($hash) = $passwords->rows(account => $act_name)->select('hash');
+    return $hash;
+}
+
+# LDAP options, or nothing if there's no LDAP server to bind to.
 sub ldap_options {
+    return if !length aconf('ldap_url') || !eval { require Net::LDAP; 1 };
     return {
         url     => aconf('ldap_url'),
         bind_dn => aconf('ldap_bind_dn') || 'name=%s',
         ca_file => aconf('ldap_ca_file'),
-        verify  => aconf('ldap_verify') // 1,
+        verify  => aconf_bool(ldap_verify => 1),
         timeout => aconf('timeout') || 10
     };
 }
@@ -583,7 +651,7 @@ sub check_claims {
 
     # the account name. some providers include a realm, account@domain.
     my $name = $claims->{ aconf('oauth_account_claim') || 'username' };
-    $name =~ s/\@.*$// if defined $name && (aconf('oauth_strip_realm') // 1);
+    $name =~ s/\@.*$// if defined $name && aconf_bool(oauth_strip_realm => 1);
     my $act_name = valid_account($name) or return 'no account in token';
 
     return 'token is for another account'
@@ -600,25 +668,137 @@ sub check_claims {
 sub ask {
     my ($s, $what, $args, $then) = @_;
     $s->{busy}++;
-    $worker->call(args => [ $what, @$args ])->on_ready(sub {
-        my $f = shift;
+    work($what, $args, sub {
+        my ($err, @answer) = @_;
         delete $s->{busy};
         return if $s->{ended};
+        return fail($s, 'identity provider error') if $err;
+        $then->(@answer);
+    });
+}
+
+# ask the worker something outside of a SASL session. $then is called with
+# an error (or undef) and the answer.
+sub work {
+    my ($what, $args, $then) = @_;
+    $worker->call(args => [ $what, @$args ])->on_ready(sub {
+        my $f = shift;
         if ($f->is_failed) {
             my ($err) = $f->failure;
             L("$what failed: $err");
-            return fail($s, 'identity provider error');
+            return $then->($err || 'error');
         }
-        $then->($f->get);
+        $then->(undef, $f->get);
     })->retain;
 }
 
 # this runs in the worker process.
 sub _worker {
     my $what = shift;
-    return _ldap_bind(@_)  if $what eq 'ldap_bind';
-    return _introspect(@_) if $what eq 'introspect';
+    return _check_password(@_)  if $what eq 'check_password';
+    return _hash_password(@_)   if $what eq 'hash_password';
+    return _register(@_)        if $what eq 'register';
+    return _introspect(@_)      if $what eq 'introspect';
     die "unknown request $what\n";
+}
+
+# returns (1) or (0, reason). the local password first, then LDAP.
+sub _check_password {
+    my ($hash, $ldap, $act_name, $password) = @_;
+    return (1) if defined $hash && _verify_password($hash, $password);
+    return _ldap_bind($ldap, $act_name, $password) if $ldap;
+    return (0, 'wrong password');
+}
+
+# a password hash as a PHC string. Argon2id if Crypt::Argon2 is installed,
+# otherwise PBKDF2-HMAC-SHA256.
+sub _hash_password {
+    my $password = shift;
+    my $salt = _random_bytes(16);
+    if (eval { require Crypt::Argon2; 1 }) {
+        return Crypt::Argon2::argon2id_pass($password, $salt, 3, '64M', 1, 32);
+    }
+    my $i = 600_000;
+    my $dk = _pbkdf2($password, $salt, $i);
+    my ($s64, $d64) = map { (my $b = encode_base64($_, '')) =~ s/=+$//; $b }
+        $salt, $dk;
+    return "\$pbkdf2-sha256\$i=$i\$$s64\$$d64";
+}
+
+# true if the password matches a hash from _hash_password().
+sub _verify_password {
+    my ($hash, $password) = @_;
+    if ($hash =~ m/^\$argon2id\$/) {
+        return if !eval { require Crypt::Argon2; 1 };
+        return Crypt::Argon2::argon2id_verify($hash, $password);
+    }
+    my ($i, $s64, $d64) =
+        $hash =~ m/^\$pbkdf2-sha256\$i=(\d+)\$([^\$]+)\$([^\$]+)$/ or return;
+    my $want = decode_base64($d64);
+    my $got  = _pbkdf2($password, decode_base64($s64), $i);
+    return length $got == length $want && ($got ^ $want) !~ m/[^\0]/;
+}
+
+# PBKDF2-HMAC-SHA256 (RFC 8018), one 32-byte block.
+sub _pbkdf2 {
+    my ($password, $salt, $i) = @_;
+    my $u = hmac_sha256($salt.pack('N', 1), $password);
+    my $dk = $u;
+    for (2 .. $i) {
+        $u = hmac_sha256($u, $password);
+        $dk ^= $u;
+    }
+    return $dk;
+}
+
+sub _random_bytes {
+    my $n = shift;
+    open my $fh, '<:raw', '/dev/urandom' or die "can't open /dev/urandom: $!\n";
+    read($fh, my $bytes, $n) == $n or die "can't read /dev/urandom\n";
+    close $fh;
+    return $bytes;
+}
+
+# registration: the hook if there is one, then hash the password.
+# returns (1, hash, message) or (0, code, message).
+sub _register {
+    my ($hook, $info, $password) = @_;
+    my ($ok, $code, $message, $why) = $hook ? _register_hook($hook, $info) : 1;
+    return (0, $code, $message, $why) if !$ok;
+    return (1, _hash_password($password), $message);
+}
+
+# POST the registration to the hook. returns (1, undef, message) or
+# (0, code, message, reason to log).
+sub _register_hook {
+    my ($hook, $info) = @_;
+    require HTTP::Tiny;
+    require JSON;
+    my $body = JSON->new->canonical->encode($info);
+    my $http = HTTP::Tiny->new(
+        timeout    => $hook->{timeout},
+        verify_SSL => 1
+    );
+    my $res = $http->post($hook->{url}, {
+        content => $body,
+        headers => {
+            'Content-Type'     => 'application/json',
+            'Accept'           => 'application/json',
+            'X-Juno-Signature' =>
+                'sha256='.hmac_sha256_hex($body, $hook->{secret} // '')
+        }
+    });
+    my $answer = eval { JSON::decode_json($res->{content}) };
+    if (ref $answer ne 'HASH') {
+        my $why = $res->{status} == 599 ?
+            ($res->{content} =~ s/\s+$//r) : "$$res{status} $$res{reason}";
+        return (0, 'TEMPORARILY_UNAVAILABLE', undef, "hook: $why");
+    }
+    my $message = $answer->{message};
+    return (1, undef, $message) if $answer->{ok} && $res->{success};
+    my $code = $answer->{code} // '';
+    $code = 'TEMPORARILY_UNAVAILABLE' if !$hook_codes{$code};
+    return (0, $code, $message);
 }
 
 # returns (1) or (0, reason).
@@ -719,6 +899,343 @@ sub ucmd_certfp {
 
     $user->server_notice(certfp => 'Usage: CERTFP [LIST | ADD [fingerprint] | DEL fingerprint]');
     return;
+}
+
+####################
+### REGISTRATION ###
+################################################################################
+
+# the value of the draft/account-registration capability.
+sub registration_cap_value {
+    my @tokens = qw(before-connect custom-account-name);
+    push @tokens, 'email-required' if aconf('register_email_required');
+    push @tokens, 'min-password-length='.min_password();
+    return join ',', @tokens;
+}
+
+sub min_password { aconf('register_min_password') || 8 }
+
+# names nobody can register: anything ending in "serv", the services' nicks,
+# the configured ones, and the accounts oper blocks give oper to. All of these
+# may use * and ? wildcards.
+sub is_reserved {
+    my $act_name = shift;
+    my @names = (
+        '*Serv',
+        conf('services', 'saslserv') || 'SaslServ',
+        conf('services', 'nickserv') || 'NickServ',
+        ref_to_list(aconf('register_reserved'))
+    );
+    foreach my $oper_name ($conf->names_of_block('oper')) {
+        my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
+        push @names, ref_to_list($oper{account});
+    }
+    return irc_match($act_name, grep { defined && length } @names);
+}
+
+# true if the account is known here: a local password, a certificate, or
+# someone logged in to it right now.
+sub account_exists {
+    my $act_name = shift;
+    return 1 if defined local_hash($act_name);
+    return 1 if $table->rows(account => $act_name)->count;
+    return scalar grep {
+        $_->{account} && lc $_->{account}{name} eq $act_name
+    } $pool->all_users;
+}
+
+# true if this IP may register another account now.
+sub ip_may_register {
+    my $ip = shift;
+    my $max = aconf('register_per_ip') // 3;
+    my $since = time - (aconf('register_interval') // 3600);
+    my $times = $registered_by{$ip} ||= [];
+    @$times = grep { $_ > $since } @$times;
+    delete $registered_by{$ip} if !@$times;
+    return @$times < $max;
+}
+
+# Register an account for a local connection.
+#
+#   $conn       the connection registering
+#   $act_name   the account name the client asked for
+#   $email      email address, or undef
+#   $password   the password
+#   $reply      called with ($code, $account, $message); $code is SUCCESS, or
+#               one of the FAIL REGISTER codes. $message may be from the hook.
+#   $notice     called with a message from the hook to relay on success
+#
+sub register_account {
+    my ($conn, $act_name, $email, $password, $reply, $notice) = @_;
+    my $want = $act_name;
+    my $fail = sub { $reply->(@_); return };
+
+    # registration must be on, and over TLS unless that's turned off.
+    return $fail->(TEMPORARILY_UNAVAILABLE => $want,
+        'Account registration is not available on this server')
+        if !aconf('register');
+    return $fail->(TEMPORARILY_UNAVAILABLE => $want,
+        'You must be connected with TLS to register an account')
+        if aconf_bool(register_tls_only => 1) && !$conn->{ssl};
+
+    # one registration per connection, and not while logged in.
+    my $user = $conn->user;
+    my $logged_in = $user ? $user->{account} : $conn->{sasl_account};
+    return $fail->(ALREADY_AUTHENTICATED => $want,
+        'You are already logged in')
+        if $logged_in;
+    return $fail->(TEMPORARILY_UNAVAILABLE => $want,
+        'You can only register one account per connection')
+        if $conn->{account_registered} || $conn->{account_registering};
+
+    # the account name.
+    $act_name = valid_account($act_name);
+    return $fail->(BAD_ACCOUNT_NAME => $want, 'Account names may only '.
+        'have letters, numbers, ".", "_" and "-", up to 64 characters')
+        if !$act_name;
+    return $fail->(BAD_ACCOUNT_NAME => $act_name,
+        'That account name is reserved')
+        if is_reserved($act_name);
+    return $fail->(ACCOUNT_EXISTS => $act_name,
+        'That account already exists')
+        if $registering{$act_name} || account_exists($act_name);
+
+    # email and password.
+    return $fail->(INVALID_EMAIL => $act_name,
+        'An email address is required to register')
+        if !length $email && aconf('register_email_required');
+    return $fail->(INVALID_EMAIL => $act_name,
+        'That is not a valid email address')
+        if length $email && $email !~ m/^[^\s\@]+\@[^\s\@]+\.[^\s\@]+$/;
+    return $fail->(WEAK_PASSWORD => $act_name,
+        'Passwords must be at least '.min_password().' characters')
+        if length $password < min_password();
+
+    # too many from this IP.
+    my $ip = $conn->{ip};
+    return $fail->(TEMPORARILY_UNAVAILABLE => $act_name,
+        'Too many accounts have been registered from your address. '.
+        'Try again later')
+        if !ip_may_register($ip);
+
+    # the hook, if any, then the hash, in the worker. this counts toward the
+    # IP limit now, so that many connections at once can't get around it.
+    my $url = aconf('register_url');
+    my $hook = length $url ? {
+        url     => $url,
+        secret  => aconf('register_secret'),
+        timeout => aconf('register_timeout') || 10
+    } : undef;
+    my $info = {
+        account => $act_name,
+        email   => length $email ? $email : undef,
+        ip      => $ip,
+        server  => $me->name
+    };
+    my $when = time;
+    push @{ $registered_by{$ip} }, $when;
+    $registering{$act_name} = 1;
+    $conn->{account_registering} = 1;
+    weaken(my $weak_conn = $conn);
+
+    work(register => [ $hook, $info, $password ], sub {
+        my ($err, $ok, $code_or_hash, $message, $why) = @_;
+        my $conn = $weak_conn;
+        delete $registering{$act_name};
+        delete $conn->{account_registering} if $conn;
+        my $gone = !$conn || $conn->{goodbye};
+
+        # it didn't work out. it doesn't count toward the IP limit.
+        if ($err || !$ok || account_exists($act_name)) {
+            my $code = $err ? 'TEMPORARILY_UNAVAILABLE' :
+                !$ok ? $code_or_hash : 'ACCOUNT_EXISTS';
+            L("Registration of $act_name failed: $code".
+                ($why ? " ($why)" : ''));
+            my $times = $registered_by{$ip} || [];
+            my ($i) = grep { $times->[$_] == $when } 0 .. $#$times;
+            splice @$times, $i, 1 if defined $i;
+            return if $gone;
+            return $reply->($code, $act_name, length $message ? $message :
+                $code eq 'ACCOUNT_EXISTS'  ? 'That account already exists' :
+                $code eq 'TEMPORARILY_UNAVAILABLE' ?
+                    'Account registration is temporarily unavailable' :
+                    'The account could not be registered'
+            );
+        }
+
+        # it's ours. it's kept even if the client left in the meantime,
+        # since the hook may have already created it elsewhere.
+        $passwords->insert(
+            account => $act_name,
+            hash    => $code_or_hash,
+            email   => $info->{email},
+            added   => time,
+            changed => time
+        );
+        L("Registered account $act_name from $ip");
+        return if $gone;
+
+        # log in, as SASL would.
+        $conn->{account_registered} = 1;
+        $reply->(SUCCESS => $act_name, 'Account registered');
+        login_conn($conn, $act_name);
+        $notice->($message) if length $message && $notice;
+    });
+    return 1;
+}
+
+# a message from the hook, safe to send on one line.
+sub clean_message {
+    my $msg = shift // return;
+    $msg =~ s/[\x00-\x1f\x7f]+/ /g;
+    return substr $msg, 0, 400;
+}
+
+# REGISTER {<account> | *} {<email> | *} <password>
+sub rcmd_register {
+    my ($conn, $event, $act_name, $email, $password) = @_;
+    my $nick = $conn->user ? $conn->user->{nick} : $conn->{nick};
+    my $reply = sub {
+        my ($code, $act, $msg) = @_;
+        $msg = clean_message($msg);
+        return $conn->sendme(message->new(
+            command  => 'REGISTER',
+            params   => [ 'SUCCESS', $act, $msg ],
+            sentinel => 1
+        )) if $code eq 'SUCCESS';
+        reg_fail($conn, REGISTER => $code, $act, $msg);
+    };
+
+    # the account named for the nick.
+    if ($act_name eq '*') {
+        return $reply->(NEED_NICK => '*', 'You must choose a nickname first')
+            if !length $nick;
+        $act_name = $nick;
+    }
+    $email = undef if $email eq '*';
+
+    register_account($conn, $act_name, $email, $password, $reply, sub {
+        $conn->server_notice(register => clean_message(shift));
+    });
+}
+
+# VERIFY {<account> | *} <code>
+# registrations complete right away, so no code is ever waiting.
+sub rcmd_verify {
+    my ($conn, $event, $act_name) = @_;
+    reg_fail($conn, VERIFY => INVALID_CODE => $act_name,
+        'No registration is waiting to be verified');
+}
+
+# FAIL REGISTER/VERIFY. clients with the capability get FAIL even without
+# standard-replies; others get a notice.
+sub reg_fail {
+    my ($conn, @args) = @_;
+    return $conn->_send_std(FAIL => @args)
+        if $conn->has_cap('draft/account-registration');
+    $conn->sendfail(@args);
+}
+
+################
+### NICKSERV ###
+################################################################################
+
+# NickServ is for clients without draft/account-registration: REGISTER, and
+# SET PASSWORD for anyone logged in. it only exists if the nick is free.
+sub create_nickserv {
+    my $nick = conf('services', 'nickserv') || 'NickServ';
+    my $existing = $pool->lookup_user_nick($nick);
+    if ($existing && !$existing->{account_nickserv}) {
+        L("Not creating $nick: it is in use by ".$existing->full);
+        return;
+    }
+    $nickserv = $mod->add_user('nickserv',
+        nick  => $nick,
+        ident => 'NickServ',
+        cloak => $me->name,
+        real  => 'Account services',
+        modes => [ 'service' ]
+    ) or return;
+    $nickserv->{account_nickserv} = 1;
+    $nickserv->set_mode('service');
+    $nickserv->delete_callback(privmsg => 'account.nickserv');
+    $nickserv->on(privmsg => \&on_nickserv_privmsg, 'account.nickserv');
+    weaken($nickserv);
+    return $nickserv;
+}
+
+sub on_nickserv_privmsg {
+    my ($ns, $event, $source, $message) = @_;
+    return if !$source->isa('user') || $source->{fake};
+    my $reply = sub {
+        $source->do_privmsgnotice(notice => $ns, clean_message(shift),
+            force => 1);
+    };
+    my ($cmd, @args) = split ' ', $message // '';
+    $cmd = uc($cmd // '');
+
+    # only clients on this server; their connection is what registers.
+    my $conn = $source->conn;
+    if (!$conn && ($cmd eq 'REGISTER' || $cmd eq 'SET')) {
+        return $reply->("Use \2$cmd\2 on ".$me->name);
+    }
+
+    # REGISTER <password> [email]
+    if ($cmd eq 'REGISTER') {
+        my ($password, $email) = @args;
+        return $reply->("Usage: \2REGISTER <password> [email]\2")
+            if !length $password;
+        my $act = $source->{nick};
+        return register_account($conn, $act, $email, $password, sub {
+            my ($code, $act, $msg) = @_;
+            $reply->($code eq 'SUCCESS' ?
+                "Account \2$act\2 registered. You are now logged in" :
+                "Can't register \2$act\2: $msg");
+        }, $reply);
+    }
+
+    # SET PASSWORD <password>
+    if ($cmd eq 'SET' && uc($args[0] // '') eq 'PASSWORD') {
+        my $password = $args[1];
+        my $act = $source->{account} ? lc $source->{account}{name} : undef;
+        return $reply->('You must be logged in to set a password')
+            if !$act;
+        return $reply->("Usage: \2SET PASSWORD <password>\2")
+            if !length $password;
+        return $reply->('Passwords must be at least '.min_password().
+            ' characters')
+            if length $password < min_password();
+        weaken(my $weak = $source);
+        return work(hash_password => [ $password ], sub {
+            my ($err, $hash) = @_;
+            if ($err) {
+                $weak->do_privmsgnotice(notice => $ns,
+                    "Your password couldn't be changed. Try again later",
+                    force => 1) if $weak;
+                return;
+            }
+            if (defined local_hash($act)) {
+                $passwords->rows(account => $act)->update(
+                    hash => $hash, changed => time
+                );
+            }
+            else {
+                $passwords->insert(account => $act, hash => $hash,
+                    added => time, changed => time);
+            }
+            L("Local password for $act changed");
+            $weak->do_privmsgnotice(notice => $ns,
+                "The password for \2$act\2 has been changed",
+                force => 1) if $weak;
+        });
+    }
+
+    $reply->("\2REGISTER <password> [email]\2 registers an account named ".
+        "for your nick and logs you in.");
+    $reply->("\2SET PASSWORD <password>\2 sets your account's password. ".
+        "You must be logged in.");
+    $reply->("Clients can also use \2REGISTER\2 (draft/account-registration)".
+        ", and \2CERTFP\2 to log in with a TLS certificate.");
 }
 
 $mod

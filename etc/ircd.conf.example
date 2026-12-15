@@ -145,6 +145,26 @@
 #    oauth_client_id      = 'juno'
 #    oauth_client_secret  = 'the client secret'
 #    oauth_allowed_clients = [ 'juno' ]
+#
+#    # Registration: lets clients create accounts from IRC, with the REGISTER
+#    # command (draft/account-registration) or /msg NickServ REGISTER. Off
+#    # unless turned on. Passwords are stored here as hashes, and only TLS
+#    # connections may register unless register_tls_only = off.
+#    register             = on
+#    register_per_ip      = 3                # registrations per IP address...
+#    register_interval    = 3600             # ...in this many seconds
+#    register_reserved    = [ 'admin', 'staff-*' ]  # names nobody can register;
+#                                            # * and ? wildcards work. *Serv,
+#                                            # services nicks and oper block
+#                                            # accounts are always reserved.
+#
+#    # Optional hook: juno POSTs each new account (never the password) here,
+#    # signed with register_secret, and only stores it if the hook says ok.
+#    # If you use LDAP or OAuth above, set this so the directory can refuse
+#    # names it already has; otherwise someone could register a local
+#    # account that shadows a directory one.
+#    register_url         = 'https://127.0.0.1:9450/register'
+#    register_secret      = 'the hook secret'
 
 
 # IPv4 listen
