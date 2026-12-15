@@ -163,9 +163,14 @@
 #    # signed with register_secret, and only stores it if the hook says ok.
 #    # With LDAP, a name is looked up at ldap_bind_dn before it's registered
 #    # (see doc/config.md for when that isn't enough). With OAuth and no LDAP,
-#    # registration is refused unless this is set.
+#    # registration is refused unless this is set. Deleted accounts are sent
+#    # here too, with "action":"delete", so the hook must check the action.
 #    register_url         = 'https://127.0.0.1:9450/register'
 #    register_secret      = 'the hook secret'
+#
+#    # Days a deleted account's name can't be registered again (opers with
+#    # the accounts flag delete accounts; see doc/modules.md#administration).
+#    delete_hold          = 30
 
 # CONFSET (Configuration::Set module) changes are kept in juno's database.
 # With write_file on, they're also saved to this file, which is rewritten

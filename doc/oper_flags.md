@@ -97,3 +97,8 @@ Enable large channel ban lists (+L).
 ### modesync
 
 Fix channel desyncs with the `MODESYNC` command.
+
+### accounts
+
+List, show and delete accounts with `ACCOUNTS`, or NickServ `LIST`, `INFO` and
+`DROP`, on a server running [Account](modules.md#account).
