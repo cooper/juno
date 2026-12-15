@@ -1926,6 +1926,21 @@ def grant_refused_for_ts6_user():
     finally:
         f6.close()
 
+@test
+def modules_needs_oper_flag():
+    # the list of loaded modules and their versions is for opers only
+    c = client('mu', A, caps=[])
+    c.send('MODULES Modules')
+    l = wait_for(c, lambda l: ' 481 ' in l or 'Loaded IRCd modules' in l)
+    assert l and ' 481 ' in l, f'MODULES allowed without the flag: {c.log}'
+    op = oper('mo')
+    mo = len(op.log)
+    op.send('MODULES Modules')
+    assert wait_for(op, lambda l: 'End of modules list' in l), \
+        f'MODULES refused to an oper: {op.log[mo:]}'
+    assert find(op.log[mo:], lambda l: '\x02Modules\x02' in l), \
+        f'MODULES Modules not listed: {op.log[mo:]}'
+
 # --- channel modes ---
 
 COLORED = '\x0304,01red\x03 \x02bold\x02 \x0fplain'     # +c leaves 'red bold plain'

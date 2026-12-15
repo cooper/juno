@@ -956,11 +956,13 @@ MODRELOAD <mod_name>
 ```
 * __mod_name__ - the name of the module to be reloaded.
 
-**`MODULES`** lists information about the loaded server modules. This command
-is available to all users.
+**`MODULES`** lists information about the loaded server modules. Requires the
+`modules` oper flag.
 ```
-MODULES
+MODULES [mask]
 ```
+* __mask__ - _optional_, only list modules whose names match this mask.
+
 Example response
 ```
 10:53:54 PM   SASL 7.1

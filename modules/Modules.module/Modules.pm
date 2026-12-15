@@ -22,7 +22,7 @@ our ($api, $mod, $me, $pool);
 our %user_commands = (
     MODULES => {
         desc   => 'display a list of loaded modules',
-        params => '*(opt)',
+        params => '-oper(modules) *(opt)',
         code   => \&modules
     },
     MODLOAD => {
