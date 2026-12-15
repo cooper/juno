@@ -250,10 +250,20 @@ sub set_tag {
     $msg->{tags}{$key} = $val;
 }
 
-# client-only tags (those starting with '+') as a list of key/value pairs
+# client-only tags (those starting with '+') as a list of key/value pairs.
+# tags whose names don't fit the grammar, '+' [ vendor '/' ] key_name, are
+# left out so they're never relayed. the vendor is a host name.
+# https://ircv3.net/specs/extensions/message-tags#format
 sub client_tags {
     my $tags = shift->{tags} || {};
-    return map { $_ => $tags->{$_} } grep { substr($_, 0, 1) eq '+' } keys %$tags;
+    return map { $_ => $tags->{$_} }
+        grep m{^\+(?:[A-Za-z0-9\-.]+/)?[A-Za-z0-9\-]+\z}, keys %$tags;
+}
+
+# true if the message has any client-only tags, valid or not
+sub has_client_tags {
+    my $tags = shift->{tags} || {};
+    return scalar grep { substr($_, 0, 1) eq '+' } keys %$tags;
 }
 
 # the client-only tags which are blocked, from [ users ] client_tag_deny, as

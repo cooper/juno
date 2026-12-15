@@ -245,7 +245,15 @@ say $msg->data; # @account=nicholas :nick!ident@host PRIVMSG #channel :hi
 ### $msg->client_tags
 
 Returns the client-only tags (those starting with `+`) as a list of key/value
-pairs.
+pairs. Tags whose names don't fit the
+[message-tags grammar](https://ircv3.net/specs/extensions/message-tags#format),
+`+[vendor/]key_name` where the key name is ASCII letters, digits and hyphens and
+the vendor is a host name, are left out, so they're never relayed.
+
+### $msg->has_client_tags
+
+Returns true if the message has any client-only tags, including ones
+[`->client_tags`](#msg-client_tags) leaves out for having invalid names.
 
 ### message::client_tag_deny()
 
