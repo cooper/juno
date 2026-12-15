@@ -844,6 +844,50 @@ The responses to both of these commands will display the value at the given
 location. For remote servers, the server name will appear after the value, so
 that you know which server the reply belongs to.
 
+**`CONFDEL`** removes the value at the specified location, like `CONFSET` with
+`undef`. Requires the `confset` oper flag.
+```
+CONFDEL <server_mask> <location>
+```
+
+### Saving changes to the configuration file
+
+Changes are stored in juno's database, which overrides the configuration
+files. To also save them to `etc/ircd.conf`, turn on `write_file`:
+
+```
+[ confset ]
+
+    write_file = on
+```
+
+This is only read from the configuration files, so it can't be turned on
+from IRC. When it's on, each `CONFSET` and `CONFDEL` on that server rewrites
+`ircd.conf`, including ones sent from opers on other servers, and the reply
+says `(saved to ircd.conf)`:
+
+* An existing key is updated in place, keeping its comment and alignment.
+  A key that's commented out in its block (like `#Eval` in `[ api ]`) is
+  uncommented. Otherwise the key is added at the end of its block, lined up
+  with the keys before it, or a new block is added at the end of the file.
+* `CONFDEL` removes the key's lines.
+* The rest of the file is kept as it was, except that trailing whitespace is
+  removed and there are never more than two blank lines in a row.
+* Values are written as plain literals. Strings with anything but ordinary
+  characters are double-quoted with the rest escaped, because values are
+  evaluated as Perl. `#` is escaped too (`"\x{23}chat"` for `#chat`): the
+  parser cuts each line at its first `#`, even inside quotes.
+* `include` blocks are never written, and locations that couldn't be read
+  back the same way are refused.
+* The new file is parsed before it replaces the old one, and must give the
+  same value as the database; otherwise the file is left alone and the oper
+  is told why. This happens if the key is set in an included file that comes
+  after the block in `ircd.conf`. Included files themselves aren't changed.
+* The file is replaced in one step, keeping its permissions. If it's a
+  symlink, the file it points to is updated.
+
+If saving fails, the change still takes effect from the database.
+
 ## Eval
 
 Provides the **`EVAL`** command, which allows you to evaluate some Perl code.
