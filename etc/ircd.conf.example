@@ -168,6 +168,15 @@
 #    register_url         = 'https://127.0.0.1:9450/register'
 #    register_secret      = 'the hook secret'
 
+# CONFSET (Configuration::Set module) changes are kept in juno's database.
+# With write_file on, they're also saved to this file, which is rewritten
+# keeping its comments and layout. Only this file can turn it on.
+# See doc/modules.md#configurationset.
+
+#[ confset ]
+#
+#    write_file = on
+
 
 # IPv4 listen
 

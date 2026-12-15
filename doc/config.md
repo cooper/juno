@@ -764,6 +764,22 @@ for up-to-date info.
         bs = 'PRIVMSG BotServ $1-'
         gs = 'PRIVMSG GroupServ $1-'
 
+## Configuration from IRC
+
+Requires Configuration::Set module.
+
+`CONFSET` and `CONFDEL` store their changes in juno's database, which
+overrides the configuration files. With `write_file` on, each change is also
+saved to `etc/ircd.conf`. See
+[Configuration::Set](modules.md#configurationset) for how the file is written.
+
+    [ confset ]
+
+        write_file = on     # save CONFSET changes to ircd.conf (default off)
+
+`write_file` is only read from the configuration files, never the database,
+so `CONFSET` can't turn it on.
+
 ## DNS blacklists
 
 Requires DNSBL module.
