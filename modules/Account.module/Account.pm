@@ -37,7 +37,7 @@ use 5.010;
 
 use MIME::Base64;
 use IO::Async::Function;
-use Digest::SHA qw(hmac_sha256 hmac_sha256_hex);
+use Digest::SHA qw(hmac_sha256_hex);
 use Scalar::Util qw(weaken);
 use utils qw(conf broadcast ref_to_list irc_match);
 
@@ -710,54 +710,9 @@ sub _check_password {
     return (0, 'wrong password');
 }
 
-# a password hash as a PHC string. Argon2id if Crypt::Argon2 is installed,
-# otherwise PBKDF2-HMAC-SHA256.
-sub _hash_password {
-    my $password = shift;
-    my $salt = _random_bytes(16);
-    if (eval { require Crypt::Argon2; 1 }) {
-        return Crypt::Argon2::argon2id_pass($password, $salt, 3, '64M', 1, 32);
-    }
-    my $i = 600_000;
-    my $dk = _pbkdf2($password, $salt, $i);
-    my ($s64, $d64) = map { (my $b = encode_base64($_, '')) =~ s/=+$//; $b }
-        $salt, $dk;
-    return "\$pbkdf2-sha256\$i=$i\$$s64\$$d64";
-}
-
-# true if the password matches a hash from _hash_password().
-sub _verify_password {
-    my ($hash, $password) = @_;
-    if ($hash =~ m/^\$argon2id\$/) {
-        return if !eval { require Crypt::Argon2; 1 };
-        return Crypt::Argon2::argon2id_verify($hash, $password);
-    }
-    my ($i, $s64, $d64) =
-        $hash =~ m/^\$pbkdf2-sha256\$i=(\d+)\$([^\$]+)\$([^\$]+)$/ or return;
-    my $want = decode_base64($d64);
-    my $got  = _pbkdf2($password, decode_base64($s64), $i);
-    return length $got == length $want && ($got ^ $want) !~ m/[^\0]/;
-}
-
-# PBKDF2-HMAC-SHA256 (RFC 8018), one 32-byte block.
-sub _pbkdf2 {
-    my ($password, $salt, $i) = @_;
-    my $u = hmac_sha256($salt.pack('N', 1), $password);
-    my $dk = $u;
-    for (2 .. $i) {
-        $u = hmac_sha256($u, $password);
-        $dk ^= $u;
-    }
-    return $dk;
-}
-
-sub _random_bytes {
-    my $n = shift;
-    open my $fh, '<:raw', '/dev/urandom' or die "can't open /dev/urandom: $!\n";
-    read($fh, my $bytes, $n) == $n or die "can't read /dev/urandom\n";
-    close $fh;
-    return $bytes;
-}
+# password hashing lives in utils, so bin/mkpasswd and OPER can share it.
+sub _hash_password   { utils::hash_password(@_)   }
+sub _verify_password { utils::verify_password(@_) }
 
 # registration: the hook if there is one, then hash the password.
 # returns (1, hash, message) or (0, code, message).
