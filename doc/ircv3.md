@@ -32,6 +32,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   (with the [Setname](modules.md#setname) module)
 * [UTF8ONLY](https://ircv3.net/specs/extensions/utf8-only)
   (with the [Utf8Only](modules.md#utf8only) module)
+* [read-marker](https://ircv3.net/specs/extensions/read-marker), as
+  `draft/read-marker` (with the [ReadMarker](modules.md#readmarker) module)
 
 ## Notes
 

@@ -112,6 +112,7 @@ setup() {
     Modules
     Cloak
     Grant
+    ReadMarker
     ${9:-}
 [ file ]
     motd = 'etc/ircd.motd.example'

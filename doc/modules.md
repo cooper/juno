@@ -48,6 +48,7 @@ Module                                              | Provides
 [Grant](#grant)                                     | Manage oper privileges from IRC (`GRANT`, `UNGRANT`)
 [Modules](#modules-1)                               | Manage modules from IRC (`MODLOAD`, `MODUNLOAD`, `MODRELOAD`, `MODULES`)
 [Monitor](#monitor)                                 | Client availability notifications (`MONITOR`)
+[ReadMarker](#readmarker)                           | IRCv3 read markers (`MARKREAD`)
 [Reload](#reload)                                   | Reload the entire server code from IRC (`RELOAD`)
 [Setname](#setname)                                 | IRCv3 SETNAME extension (`SETNAME`)
 [DNSBL](#dnsbl)                                     | Built-in DNS blacklist checking
@@ -1168,6 +1169,48 @@ A client with the capability gets the SETNAME back as confirmation, or
 the user are told about the change.
 
 This extension follows the [IRCv3 setname specification](https://ircv3.net/specs/extensions/setname).
+
+## ReadMarker
+
+**ReadMarker** provides the work-in-progress
+[IRCv3 read-marker extension](https://ircv3.net/specs/extensions/read-marker)
+as the `draft/read-marker` capability. A read marker is the time of the last
+message a user has read in a channel or private conversation, so a user's
+clients agree on what has been read. Markers only ever move forward.
+
+**`MARKREAD`** gets or sets the read marker for a channel or nick.
+```
+MARKREAD <target> [timestamp=YYYY-MM-DDThh:mm:ss.sssZ]
+```
+* __target__ - a channel or nickname. It doesn't have to exist.
+* __timestamp__ - _optional_, the `time` tag of the last message read. Without
+  it, the server replies with the marker it has, or `*` if there is none.
+
+A timestamp older than (or the same as) the stored one is ignored, and the
+server replies with the stored one. A timestamp in the future is taken as now.
+Errors are `FAIL MARKREAD NEED_MORE_PARAMS`, `INVALID_PARAMS` (a target that
+isn't a channel or nick, or a timestamp that isn't one) and `INTERNAL_ERROR`.
+Clients with the capability get them as `FAIL` even without
+`standard-replies`.
+
+A client with the capability also gets `MARKREAD` for a channel after it joins
+it, before `RPL_ENDOFNAMES`, and whenever another of the user's clients moves a
+marker.
+
+Where markers are kept:
+
+* **Logged in:** per account, shared by every client logged in to it on any
+  server. The server with the [Account](#account) module keeps them in its
+  database, so they last across restarts. Other servers keep the ones they hear
+  about in memory, and the Account server sends a server an account's markers
+  just before a client there logs in to it with SASL. Changes reach every
+  server over JELP, so load ReadMarker on every server; a server without it
+  warns about the `MARKREAD` it doesn't know. Without the Account module
+  anywhere (with Atheme over TS6, say), markers live only in memory, on each
+  server that has heard about them. They are not sent over TS6.
+* **Not logged in:** per connection, in memory, until it closes.
+
+Deleting an account deletes its markers.
 
 ## DNSBL
 

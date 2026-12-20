@@ -1219,6 +1219,32 @@ Used upon adding a new ban and during burst in response to [`BANIDK`](#banidk).
 
 [Propagation](#propagation): _broadcast_
 
+### MARKREAD
+
+An account's read marker for a channel or nick
+([draft/read-marker](https://ircv3.net/specs/extensions/read-marker)). Every
+server that keeps one which is older replaces it, and tells its local users
+logged in to the account.
+
+```
+:<SID> MARKREAD <server mask> <account> <target> <time>
+```
+
+* __SID__ - the server sending it.
+* __server mask__ - `*` when a user moved the marker, so every server hears it;
+  or the name of one server. The server with the accounts sends that server an
+  account's markers this way just before a client there logs in to it with SASL
+  (before `SASLSET`), so it has them when the client joins anything.
+* __account__ - the account name.
+* __target__ - the channel or nick.
+* __time__ - `YYYY-MM-DDThh:mm:ss.sssZ`, as in server-time.
+
+The account was deleted, and every server forgets its markers, when target and
+time are both `*`.
+
+[Propagation](#propagation): _broadcast_ for `*`, otherwise to the matching
+server
+
 ### MODEREP
 ### MODEREQ
 

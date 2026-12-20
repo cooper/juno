@@ -69,6 +69,7 @@
 
     Monitor                     # IRCv3 client availability notifications
     #Setname                    # IRCv3 real name changes (SETNAME)
+    #ReadMarker                 # IRCv3 read markers (MARKREAD). load it on every server
     #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
     DNSBL                       # Built-in host blacklist checking
     #LOLCAT                     # SPEEK LIEK A LOLCATZ!

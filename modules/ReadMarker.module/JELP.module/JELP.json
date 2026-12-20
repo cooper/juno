@@ -1,0 +1,10 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "description" : "JELP read marker propagation",
+   "name" : "ReadMarker::JELP",
+   "package" : "M::ReadMarker::JELP",
+   "version" : "1.0"
+}

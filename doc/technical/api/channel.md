@@ -722,7 +722,9 @@ Handles a join locally.
    restrictions such as bans
 2. Sends `JOIN` message to local users in common channels
    (and possibly other messages for IRCv3 capabilities, etc.)
-3. If the user is local, sends `TOPIC` and `NAMES` replies.
+3. If the user is local, fires the `local_user_joining` event (with the user as
+   its argument), then sends `TOPIC` and `NAMES` replies. Modules use the event
+   to send the user something about the channel before `RPL_ENDOFNAMES`.
 4. Fires the `user_joined` event
 
 This method is permitted for both local and remote users, but it does not
