@@ -3748,6 +3748,104 @@ def permanent_channel_survives_restart():
     assert 'P' not in modes[4], f'#gone came back: {modes}'
 
 @test
+def backup_restores_onto_a_fresh_server():
+    # bin/backup copies c.test's database while it runs. a fresh server,
+    # f.test, with its own name and ports, started from the copy has the
+    # accounts and permanent channels c.test had then, and nothing newer.
+    need_c()
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    import shutil, subprocess, atexit
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    f = os.path.join(os.path.dirname(run), 'f')
+    copy = os.path.join(os.path.dirname(run), 'backup.db')
+
+    # an account and a permanent channel
+    act = nick('bk')
+    s, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS'), f'register: {ls}'
+    s.close()
+    o = oper('bk', C_PORT)
+    o.send('JOIN #backup')
+    o.wait(' 366 ')
+    o.send('MODE #backup +P')
+    o.wait(' MODE #backup ')
+    o.send('TOPIC #backup :from the backup')
+    o.wait(' TOPIC #backup ')
+
+    got = subprocess.run(['perl', os.path.join(run, 'bin', 'backup'), run, copy],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, f'backup failed: {got.stdout}{got.stderr}'
+    assert 'Backed up' in got.stdout, got.stdout
+    assert os.stat(copy).st_mode & 0o077 == 0, 'others can read the copy'
+    got = subprocess.run(['perl', os.path.join(run, 'bin', 'backup'), run, copy],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode != 0 and 'already exists' in got.stderr, \
+        f'overwrote the copy: {got.stdout}{got.stderr}'
+
+    # registered after the backup, so not in the copy
+    later = nick('bk')
+    s, _, ls = register(C_PORT, f'{later} * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS'), f'register: {ls}'
+    s.close()
+
+    # f.test: c.test's configuration with its own name, id and port
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    for d in ('etc', 'db', os.path.join('var', 'log')):
+        os.makedirs(os.path.join(f, d))
+    for x in ('bin', 'lib', 'modules', 'VERSION'):
+        os.symlink(os.path.realpath(os.path.join(run, x)), os.path.join(f, x))
+    for x in ('default.conf', 'class.conf', 'ircd.motd.example'):
+        shutil.copy(os.path.join(run, 'etc', x), os.path.join(f, 'etc', x))
+    with open(c_conf()) as fh:
+        conf = fh.read()
+    conf, n1 = re.subn(r"^(\s*name\s*=\s*)'c\.test'", r"\1'f.test'", conf, flags=re.M)
+    conf, n2 = re.subn(r'^(\s*id\s*=\s*)2[ \t]*$', r'\g<1>5', conf, flags=re.M)
+    conf, n3 = re.subn(r'^(\s*)port\s*=\s*\[.*\][ \t]*$', rf'\1port = [ {port} ]',
+                       conf, flags=re.M)
+    conf, n4 = re.subn(r'^\s*ts6port\s*=.*\n', '', conf, flags=re.M)
+    assert (n1, n2, n3, n4) == (1, 1, 1, 1), \
+        f"c.test's configuration isn't as expected: {(n1, n2, n3, n4)}"
+    with open(os.path.join(f, 'etc', 'ircd.conf'), 'w') as fh:
+        fh.write(conf)
+    shutil.copy(copy, os.path.join(f, 'db', 'conf.db'))
+
+    with open(os.path.join(f, 'out.log'), 'ab') as out:
+        p = subprocess.Popen(['perl', 'bin/ircd', f, 'NOFORK'], cwd=f,
+                             stdout=out, stderr=subprocess.STDOUT)
+    atexit.register(p.kill)
+    try:
+        deadline, up = time.time() + 60, False
+        while time.time() < deadline and not up:
+            try:
+                up = alive(client('fs', port, caps=[]))
+            except Exception:
+                time.sleep(0.5)
+        assert up, 'f.test did not start'
+
+        assert plain_ok(port, act, 'hunter2hunter2'), 'the account is not there'
+        assert not plain_ok(port, later, 'hunter2hunter2'), \
+            'an account registered after the backup is there'
+
+        c = client('fj', port, caps=[])
+        mark = len(c.log)
+        c.send('JOIN #backup')
+        c.wait(' 366 ')
+        got = {l.split()[1]: l for l in c.log[mark:]}
+        assert got.get('332', '').endswith(':from the backup'), f'topic: {got}'
+        mark = len(c.log)
+        c.send('MODE #backup')
+        c.wait(' 324 ')
+        modes = find(c.log[mark:], lambda l: ' 324 ' in l)[0].split()
+        assert 'P' in modes[4], f'#backup is not permanent: {modes}'
+    finally:
+        p.kill()
+        p.wait()
+
+@test
 def reload_keeps_accounts():
     # c.test runs Account, the SASL agent. reloading it in place must leave
     # SASL working: the old SaslServ and numerics go before the new ones come.
