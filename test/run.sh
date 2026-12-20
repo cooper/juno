@@ -108,6 +108,7 @@ setup() {
     Ban::Resv
     Monitor
     Setname
+    Redact
     Utf8Only
     Modules
     Cloak
@@ -122,6 +123,8 @@ setup() {
 [ services ]
     nickserv = 'NickServ'
     saslserv = 'SaslServ'
+[ redact ]
+    window = 4
 [ listen: 127.0.0.1 ]
     port = [ $3, $4 ]
     $8

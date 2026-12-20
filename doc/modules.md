@@ -50,6 +50,7 @@ Module                                              | Provides
 [Monitor](#monitor)                                 | Client availability notifications (`MONITOR`)
 [Reload](#reload)                                   | Reload the entire server code from IRC (`RELOAD`)
 [Setname](#setname)                                 | IRCv3 SETNAME extension (`SETNAME`)
+[Redact](#redact)                                   | IRCv3 message redaction, draft (`REDACT`)
 [DNSBL](#dnsbl)                                     | Built-in DNS blacklist checking
 [LOLCAT](#lolcat)                                   | SPEEK LIEK A LOLCATZ (`LOLCAT`)
 [Utf8Only](#utf8only)                               | Enforces UTF-8 encoding on the network
@@ -1168,6 +1169,53 @@ A client with the capability gets the SETNAME back as confirmation, or
 the user are told about the change.
 
 This extension follows the [IRCv3 setname specification](https://ircv3.net/specs/extensions/setname).
+
+## Redact
+
+**Redact** provides the IRCv3 message redaction extension, which lets users
+delete messages they've sent, and chanops delete messages in their channels.
+It is a draft, so the capability is `draft/message-redaction`.
+
+**`REDACT`** deletes a `PRIVMSG`, `NOTICE` or `TAGMSG`.
+```
+REDACT <target> <msgid> [:<reason>]
+```
+* __target__ - the channel or nickname the message was sent to.
+* __msgid__ - the `msgid` tag of the message.
+* __reason__ - _optional_, why it was deleted.
+
+Only clients with the capability can use `REDACT`; others get
+`ERR_UNKNOWNCOMMAND`. It is relayed, like the message was, to the channel's
+members or the user it was sent to, and back to the sender, but only to those
+with the capability. Clients without it see no change.
+
+juno keeps no message history, so each server remembers the `msgid`, sender,
+target and time of the messages that pass through it for a while, and only
+those can be redacted:
+
+* Users can redact their own messages within `window` seconds of sending them.
+  After that, they get `FAIL REDACT REDACT_WINDOW_EXPIRED`.
+* Chanops (halfop and up, like for `KICK`) can redact any message in their
+  channel that is still remembered.
+* Anything else is `FAIL REDACT REDACT_FORBIDDEN`. If the user couldn't have
+  seen the message (not in the channel, or not the private message's sender
+  or recipient), or it's too old or not sent to that target, it is
+  `FAIL REDACT UNKNOWN_MSGID` instead, so its existence isn't given away.
+* A target that doesn't exist is `FAIL REDACT INVALID_TARGET`.
+
+```
+[ redact ]
+
+    window = 300    # seconds users can redact their own messages; off = no limit
+    keep   = 3600   # seconds msgids are remembered for REDACT
+```
+
+The user's own server checks the redaction, then sends it to every server over
+JELP. TS6 can't carry it, so users on TS6 servers never see it, and servers
+without this module ignore it.
+
+This extension follows the
+[IRCv3 message-redaction specification](https://ircv3.net/specs/extensions/message-redaction).
 
 ## DNSBL
 
