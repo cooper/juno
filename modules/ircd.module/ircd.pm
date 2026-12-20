@@ -178,7 +178,8 @@ sub set_variables {
         SNAME   => 'juno',          # short ircd name
         LNAME   => 'juno',          # long ircd name
         VERSION => $VERSION,        # combination of these 3 in VERSION command
-        SITE    => 'https://juno.mitchellcooper.me'
+        SITE    => 'https://juno.mitchellcooper.me',
+        LOADED  => time             # when the code was last loaded or reloaded
     );
     $v_replace{TNAME} = $v_replace{SNAME}.'-'.$v_replace{NAME};
 
@@ -598,9 +599,11 @@ sub setup_sockets {
             if blessed $stream && $stream->isa('IO::Async::Stream');
     }
 
-    # reconfigure existing listeners and timers.
+    # reconfigure existing listeners and timers. only ours, which have an
+    # l_key: a module's listener (Health's) isn't for IRC connections.
     foreach ($loop->notifiers) {
-        configure_listener($_) if $_->isa('IO::Async::Listener');
+        configure_listener($_)
+            if $_->isa('IO::Async::Listener') && $_->{l_key};
 
         # dead timer.
         if ($_->isa('IO::Async::Timer::Periodic')) {
