@@ -1,0 +1,10 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "description" : "health and metrics endpoint for monitoring",
+   "name" : "Health",
+   "package" : "M::Health",
+   "version" : "1.0"
+}

@@ -177,6 +177,7 @@ modules, see [this document](modules.md).
         #Configuration::Set         # Manage IRCd configuration directly from IRC
         Reload                      # Reload or upgrade the IRCd in 1 command
         Grant                       # grant user oper flags from IRC
+        #Health                     # Health and metrics endpoint for monitoring
         #Eval                       # Evaluate Perl code directly from IRC
 
         # Global ban support
@@ -671,6 +672,19 @@ client protocol.
 
         port    = [6667..6669, 7000]                # unsecured listening ports
         sslport = [6697]                            # secure ports
+
+## Health endpoint
+
+Requires the [Health](modules.md#health) module. Without a port, it doesn't
+listen.
+
+    [ health ]
+
+        port    = 8081              # port for /health and /metrics
+        address = '127.0.0.1'       # where to listen; this is the default
+
+There's no password, so if `address` isn't a loopback address, make sure only
+your monitoring can reach it. A rehash picks up a new port or address.
 
 ## Server uplinks
 

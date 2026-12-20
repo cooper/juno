@@ -35,13 +35,13 @@ trap 'exit 1' INT TERM
 # TLS client port; then c.test's client, server and TS6 ports, and the fake
 # LDAP server and token endpoint that its accounts are checked against; then
 # d.test's client, server and TLS ports and its fake registration hook; then
-# e.test's client and server ports
+# e.test's client and server ports; then a.test's health endpoint
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
     C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
-    D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER <<EOF
+    D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER A_HEALTH <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(17)]
+socks = [socket.socket() for _ in range(18)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -171,9 +171,13 @@ CONF
 }
 
 # a.test keeps its configuration file in sync with CONFSET; b.test doesn't.
-setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" Configuration::Set \
+# a.test also answers on a health endpoint.
+setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" 'Configuration::Set
+    Health' \
 "[ confset ]
-    write_file = on"
+    write_file = on
+[ health ]
+    port = $A_HEALTH"
 sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
     auto_timer       = 3' '' Configuration::Set
@@ -232,6 +236,7 @@ setup e 4 "$E_CLIENT" "$E_SERVER" c "$C_SERVER" 'autoconnect
 
 export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT" JUNO_TEST_E="$E_CLIENT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
+export JUNO_TEST_A_HEALTH="$A_HEALTH"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
 export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"

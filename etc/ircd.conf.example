@@ -57,6 +57,7 @@
     #Configuration::Set         # Manage IRCd configuration directly from IRC
     Reload                      # Reload or upgrade the IRCd in 1 command
     Grant                       # Grant user oper flags from IRC
+    #Health                     # Health and metrics endpoint for monitoring
     #Eval                       # Evaluate Perl code directly from IRC
 
     # Global ban support
@@ -196,6 +197,15 @@
 
     port    = [ 6667..6669, 7000 ]              # unsecured listening ports
     sslport = [ 6697 ]                          # secure ports
+
+
+# Health endpoint for monitoring tools (/health and /metrics)
+# Requires Health module; it only listens if there's a port
+
+#[ health ]
+#
+#    port    = 8081
+#    address = '127.0.0.1'
 
 
 # Server uplinks
