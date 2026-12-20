@@ -1397,6 +1397,95 @@ def ts6_login_from_ordinary_server():
     finally:
         f6.close()
 
+# --- services behind another server, listed by name (#352) ---
+
+# a.test's ircd.conf, beside its log
+A_CONF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(LOG))),
+                      'etc', 'ircd.conf') if LOG else ''
+
+def a_conf():
+    with open(A_CONF) as f:
+        return f.read()
+
+# a.test's configuration text with servers = masks in [ services ]
+def with_services_servers(text, masks):
+    listed = ', '.join(f"'{m}'" for m in masks)
+    new, n = re.subn(r'^\[ *services *\][^\n]*\n',
+                     lambda m: f'{m.group(0)}    servers = [ {listed} ]\n',
+                     text, count=1, flags=re.M)
+    assert n == 1, 'no [ services ] block in a.test.conf'
+    return new
+
+# write a.test's configuration file and REHASH as an oper
+def a_rehash(oper, text):
+    with open(A_CONF, 'w') as f:
+        f.write(text)
+    oper.send('REHASH')
+    oper.read(1.5)
+
+@test
+def ts6_services_listed_by_name():
+    if not A_CONF:
+        raise Skip('JUNO_TEST_LOG is not set')
+    original = a_conf()
+    op = client('ho', A, caps=[])
+    op.send('OPER admin test')
+    op.wait(' 381 ')
+    u = client('hs', A, caps=[])
+    w = client('hw', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    try:
+        # behind fake6.test (charybdis), so both take on its IRCd
+        f6.send(':9ZZ SID hopsvc.test 2 9HS :services behind fake6',
+                ':9ZZ SID other6.test 2 9OT :not services')
+        uid, wuid = f6.uid(u.nick), f6.uid(w.nick)
+        time.sleep(1)
+
+        # not listed: ignored like any other server
+        pos = log_size()
+        f6.send(f':9HS ENCAP * SU {uid} mallory',
+                f':9HS ENCAP b.test SVSLOGIN {wuid} * * * mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in while unlisted'
+        assert whois_account(w, w.nick) is None, 'logged in on b.test while unlisted'
+        log = log_since(pos)
+        assert 'ignoring SU' in log and 'ignoring SVSLOGIN' in log \
+            and 'hopsvc.test' in log, log[-500:]
+
+        # listed by a mask and REHASHed: accepted, and passed on to b.test
+        a_rehash(op, with_services_servers(original, ['hop*.test']))
+        f6.send(f':9HS ENCAP * SU {uid} alice',
+                f':9HS ENCAP b.test SVSLOGIN {wuid} * * * bob')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'SU from listed services'
+        assert whois_account(w, u.nick) == 'alice', 'SU login not on b.test'
+        assert whois_account(w, w.nick) == 'bob', 'SVSLOGIN not forwarded to b.test'
+        f6.send(f':9HS ENCAP a.test SVSLOGIN {uid} * * * carol')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'SVSLOGIN for a.test'
+
+        # servers that aren't listed still can't
+        pos = log_size()
+        f6.send(f':9OT ENCAP * SU {uid} mallory',
+                f':9ZZ ENCAP * SU {uid} mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'SU from an unlisted server'
+        log = log_since(pos)
+        assert log.count('ignoring SU') == 2 and 'other6.test' in log \
+            and 'fake6.test' in log, log[-500:]
+
+        # taken out of the list again: ignored after the REHASH
+        a_rehash(op, original)
+        pos = log_size()
+        f6.send(f':9HS ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'logged out after unlisting'
+        assert 'ignoring SU' in log_since(pos), 'not ignored after unlisting'
+    finally:
+        f6.close()
+        a_rehash(op, original)
+
 @test
 def topics_are_bursted():
     a = client('tb', A, caps=[])
@@ -3785,14 +3874,7 @@ def reload_keeps_accounts():
     s, me, ls = c_register_as('alice', 'app-password-1')
 
 # --- CONFSET keeps the configuration file in sync ---
-
-# a.test's ircd.conf, beside its log
-A_CONF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(LOG))),
-                      'etc', 'ircd.conf') if LOG else ''
-
-def a_conf():
-    with open(A_CONF) as f:
-        return f.read()
+# (A_CONF and a_conf() are defined above, with the #352 tests)
 
 # the lines of a file that aren't blank, without trailing whitespace
 def conf_lines(text):
