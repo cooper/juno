@@ -48,6 +48,15 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * Client tag data is limited to 4094 bytes. A line with more is rejected with
   `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
   limit of the connection class.
+* Clients can send batches
+  ([client-batch](https://ircv3.net/specs/extensions/client-batch), a draft)
+  of the types modules register, once they have the capability each type
+  needs. No module registers one yet; `draft/multiline` will be the first.
+  While a batch is open, a line that isn't part of it is dropped, and so is
+  the batch. Errors are `FAIL BATCH` with `INVALID_REFTAG`, `UNKNOWN_TYPE`,
+  `TIMEOUT`, or `TOO_LONG` for a batch over the `batch_lines` or
+  `batch_bytes` limits (see [Maximum values](config.md#maximum-values)). The
+  response to a batch gets the label of the `BATCH` which opened it.
 * The `sasl` capability is offered once the SASL agent named in
   `[ services ] saslserv` is on the network. Its value is the list of
   mechanisms services offer (e.g. `sasl=PLAIN,EXTERNAL,SCRAM-SHA-256`), which

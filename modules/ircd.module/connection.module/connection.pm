@@ -129,14 +129,13 @@ sub handle {
     my $cmd = $msg->command;
     return if !length $cmd;
 
+    # client-initiated batches. BATCH, and the lines of an open batch, are
+    # handled there.
+    return 1 if !$conn->server && $conn->_client_batch($msg);
+
     # labeled-response: hold everything sent to this connection while the
-    # command is handled, so the response can be labeled as a whole. an empty
-    # label is the same as none.
-    my $label = $msg->tag('label');
-    $conn->{labeled} = { label => $label, lines => [] }
-        if defined $label && !ref $label &&
-        length $label && length $label <= 64 &&
-        $conn->has_cap('labeled-response') && $conn->has_cap('batch');
+    # command is handled, so the response can be labeled as a whole.
+    $conn->_start_label($msg->tag('label'));
 
     # connection events.
     my @events = (
@@ -171,6 +170,204 @@ sub handle {
     }
 
     return 1;
+}
+
+# client-initiated batches
+# https://ircv3.net/specs/extensions/client-batch
+#
+# a client opens a batch with BATCH +ref type [params], tags each of its lines
+# with batch=ref, and closes it with BATCH -ref. the lines are held until then,
+# and the whole batch goes to the handler of its type, which a module registers
+# with ->register_client_batch. only a client with a capability that allows
+# one of the registered types can send BATCH; from anyone else, it's an
+# unknown command as before.
+#
+# when something goes wrong, the client gets FAIL BATCH and the rest of the
+# batch is dropped: the batch stays open, failed, until it is closed or the
+# client sends a line which isn't part of it.
+#
+# batches can't be nested yet. a batch holds its lines in order, so a nested
+# batch could later be held as one of them.
+#
+# returns true if the message was handled here.
+sub _client_batch {
+    my ($conn, $msg) = @_;
+    my $types = $pool->{client_batch_types} || {};
+    my $batch = $conn->{client_batch};
+
+    # no batch is open. BATCH opens one, if the client can send them.
+    if (!$batch) {
+        return if $msg->command ne 'BATCH';
+        return if !grep { $conn->has_cap($_->{cap}) } values %$types;
+        $conn->_open_client_batch($msg);
+        return 1;
+    }
+
+    my $ref = $batch->{ref};
+    my $tag = $msg->tag('batch');
+
+    # the end of the open batch.
+    if ($msg->command eq 'BATCH' && !defined $tag &&
+      ($msg->param(0) // '') eq "-$ref") {
+        $conn->_close_client_batch;
+        return 1;
+    }
+
+    # a line of the open batch.
+    if (defined $tag && !ref $tag && $tag eq $ref) {
+        return 1 if $batch->{failed};
+        if ($msg->command eq 'BATCH') {
+            $conn->_fail_client_batch(INVALID_REFTAG =>
+                "Batches can't be nested");
+            return 1;
+        }
+
+        # hold it, unless the batch is too long.
+        push @{ $batch->{messages} }, $msg;
+        $batch->{bytes} += length $msg->data;
+        my $max_lines = $conn->class_max('batch_lines') // 100;
+        my $max_bytes = $conn->class_max('batch_bytes') // 65536;
+        $conn->_fail_client_batch(TOO_LONG => 'Batch is too long')
+            if @{ $batch->{messages} } > $max_lines ||
+            $batch->{bytes} > $max_bytes;
+        return 1;
+    }
+
+    # any other line ends a batch which has already failed, and is handled
+    # as usual.
+    if ($batch->{failed}) {
+        $conn->_end_client_batch;
+        return $conn->_client_batch($msg);
+    }
+
+    # while a batch is open, it's dropped, and so is the batch.
+    $conn->_fail_client_batch(INVALID_REFTAG =>
+        "Only lines of batch $ref can be sent until it is closed");
+    return 1;
+}
+
+# client-initiated batches: BATCH while no batch is open.
+sub _open_client_batch {
+    my ($conn, $msg) = @_;
+    my ($ref, $type, @params) = $msg->params;
+    my $label = $msg->tag('label');
+
+    # BATCH -ref with nothing open, or not BATCH +ref at all.
+    if (!defined $ref || $ref !~ s/^\+//) {
+        $conn->_start_label($label);
+        if (!defined $ref) {
+            $conn->numeric(ERR_NEEDMOREPARAMS => 'BATCH');
+        }
+        elsif ($ref =~ s/^-//) {
+            $conn->sendfail(BATCH => INVALID_REFTAG => $ref,
+                'No such batch is open');
+        }
+        else {
+            $conn->sendfail(BATCH => INVALID_REFTAG => $ref,
+                'Reference tag must start with + or -');
+        }
+        $conn->send_labeled;
+        return;
+    }
+
+    my $batch = $conn->{client_batch} = {
+        ref      => $ref,
+        type     => $type,
+        params   => \@params,
+        msg      => $msg,
+        label    => $label,
+        messages => [],
+        bytes    => 0
+    };
+
+    # the lines of a batch which fails here are dropped as well.
+    return $conn->_fail_client_batch(INVALID_REFTAG =>
+        "Batches can't be nested")
+        if defined $msg->tag('batch');
+    return $conn->_fail_client_batch(INVALID_REFTAG =>
+        'Reference tag may contain only letters, digits and hyphens')
+        if $ref !~ m/^[A-Za-z0-9-]+$/;
+    return $conn->_fail_client_batch([ ERR_NEEDMOREPARAMS => 'BATCH' ])
+        if !defined $type;
+    my $handler = $pool->{client_batch_types}{$type};
+    return $conn->_fail_client_batch(UNKNOWN_TYPE => $type,
+        'Unknown batch type')
+        if !$handler || !$conn->has_cap($handler->{cap});
+
+    # a batch left open too long is dropped.
+    weaken(my $weak_conn = $conn);
+    weaken(my $weak_batch = $batch);
+    $batch->{timer} = IO::Async::Timer::Countdown->new(
+        delay     => $conn->class_max('batch_secs') // 10,
+        on_expire => sub {
+            my $conn = $weak_conn or return;
+            return if !$weak_batch || !$conn->{client_batch} ||
+                $conn->{client_batch} != $weak_batch;
+            $conn->_fail_client_batch(TIMEOUT => 'Batch timed out');
+        }
+    );
+    $batch->{timer}->start;
+    $::loop->add($batch->{timer});
+
+    # the response, if any, comes when the batch is closed.
+    return 1;
+}
+
+# client-initiated batches: the end of the open batch. it goes to the handler
+# of its type, and the response to it gets the label of the BATCH which opened
+# it.
+sub _close_client_batch {
+    my $conn = shift;
+    my $batch = $conn->_end_client_batch or return;
+    return if $batch->{failed};
+
+    # the module which handles this type might have been unloaded since.
+    $conn->_start_label($batch->{label});
+    my $handler = $pool->{client_batch_types}{ $batch->{type} };
+    if (!$handler || !$conn->has_cap($handler->{cap})) {
+        $conn->sendfail(BATCH => UNKNOWN_TYPE => @$batch{'ref', 'type'},
+            'Unknown batch type');
+    }
+    elsif (!eval { $handler->{code}->($conn, $batch); 1 }) {
+        notice(exception => "Error in BATCH $$batch{type}: $@");
+    }
+    $conn->send_labeled;
+    return 1;
+}
+
+# client-initiated batches: tell the client why the open batch failed, and
+# drop the rest of it. the reply is FAIL BATCH with a code, the context after
+# the reference tag, and a description; or a numeric, as an array reference.
+sub _fail_client_batch {
+    my ($conn, @reply) = @_;
+    my $batch = $conn->{client_batch} or return;
+    _stop_client_batch_timer($batch);
+    @$batch{'failed', 'messages'} = (1, []);
+
+    $conn->_start_label($batch->{label});
+    if (ref $reply[0]) {
+        $conn->numeric(@{ $reply[0] });
+    }
+    else {
+        my $code = shift @reply;
+        $conn->sendfail(BATCH => $code, $batch->{ref}, @reply);
+    }
+    $conn->send_labeled;
+    return;
+}
+
+# client-initiated batches: forget the open batch, returning it.
+sub _end_client_batch {
+    my $conn = shift;
+    my $batch = delete $conn->{client_batch} or return;
+    _stop_client_batch_timer($batch);
+    return $batch;
+}
+
+sub _stop_client_batch_timer {
+    my $timer = delete shift->{timer} or return;
+    $timer->stop;
+    $timer->remove_from_parent if $timer->loop;
 }
 
 # increase the registration wait count
@@ -372,6 +569,17 @@ sub _with_source {
     return $msg;
 }
 
+# labeled-response: hold everything sent to this connection until
+# ->send_labeled, so the response can be labeled as a whole. an empty label is
+# the same as none.
+sub _start_label {
+    my ($conn, $label) = @_;
+    $conn->{labeled} = { label => $label, lines => [] }
+        if defined $label && !ref $label &&
+        length $label && length $label <= 64 &&
+        $conn->has_cap('labeled-response') && $conn->has_cap('batch');
+}
+
 # labeled-response: send the response to a labeled command. it is a single
 # labeled line, several lines in a labeled-response batch, or ACK if the
 # command produced no response.
@@ -506,6 +714,7 @@ sub done {
     my ($conn, $reason) = @_;
     return if $conn->{goodbye};
     L("Closing connection from $$conn{ip}: $reason");
+    $conn->_end_client_batch;
 
     # a user or server is associated with the connection.
     if ($conn->type && !$conn->type->{did_quit}) {

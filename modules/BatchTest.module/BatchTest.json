@@ -1,0 +1,15 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "bases" : [
+         "Capabilities"
+      ]
+   },
+   "description" : "registers a dummy client batch type for testing",
+   "name" : "BatchTest",
+   "package" : "M::BatchTest",
+   "version" : "1.0"
+}
