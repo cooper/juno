@@ -279,6 +279,16 @@ This example allows users matching the given mask to have higher queue limits.
         password        = '13fbd79c3d390e5d6585a21e11ff5ec1970cff0c'
         encryption      = 'sha1'
 
+A user class can also set `require_account` (see
+[User options](#user-options)), for example to let LAN users connect without
+logging in while everyone else has to:
+
+    [ class: lanusers ]
+
+        extends         = 'users'
+        allow_users     = '*@192.168.*'
+        require_account = off                       # no account needed here
+
 ### Server classes
 
 Example server class.
@@ -438,6 +448,21 @@ can't match them. See [oper flags](oper_flags.md) and
         ping_timeout    = 120                       # seconds with no pong to drop user
 
         client_tag_deny = [ '*', '-typing' ]        # client-only tags to block
+
+        require_account = off                       # must log in to connect
+
+With `require_account` on, a client can't finish connecting until it has
+logged in to an account, with SASL or with
+[`REGISTER`](modules.md#registration) before connecting. One that ends
+registration (`CAP END`, or `NICK` and `USER` without `CAP`) without logging in
+gets `FAIL * ACCOUNT_REQUIRED` and is disconnected; clients without
+`standard-replies` or `draft/account-registration` get it as a notice. Users
+it applies to see `draft/ACCOUNTREQUIRED` in `RPL_ISUPPORT`, as described in the
+[account-registration](https://ircv3.net/specs/extensions/account-registration)
+spec. A [user class](#user-classes) can set `require_account` too, which wins
+over this one either way: `off` lets users matching the class connect without
+an account, and `on` requires one only of them. Logging in needs a SASL agent:
+the [Account](modules.md#account) module or services.
 
 `client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
 relayed, by name without the `+`. `'*'` blocks all of them, and a name with a

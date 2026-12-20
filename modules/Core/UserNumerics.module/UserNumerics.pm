@@ -203,6 +203,7 @@ sub isp_core {
         NAMELEN     => conf('limit', 'realname'),
         WHOX        => $yes,
         CLIENTTAGDENY => join(',', message::client_tag_deny()) || undef,
+        'draft/ACCOUNTREQUIRED' => $user->conn->account_required ? $yes : undef,
         MAXTARGETS  => 1                    # FIXME: (#53) needs work
       # ELIST       => 'flags'              # TODO: (#27) not implemented yet
     );

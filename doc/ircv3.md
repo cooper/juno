@@ -45,6 +45,14 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   [User options](config.md#user-options)), which is advertised as
   `CLIENTTAGDENY` in `RPL_ISUPPORT`. With nothing blocked, the token isn't
   sent, and clients can assume every client-only tag is allowed.
+* `draft/ACCOUNTREQUIRED` from
+  [account-registration](https://ircv3.net/specs/extensions/account-registration)
+  is in `RPL_ISUPPORT` for users who had to log in to connect, with
+  `[ users ] require_account` (see [User options](config.md#user-options)).
+  A client that ends registration without logging in gets
+  `FAIL * ACCOUNT_REQUIRED` and is disconnected. juno doesn't support
+  extended-isupport, so clients only see the token once connected; before
+  that, the `FAIL` is what tells them.
 * Client tag data is limited to 4094 bytes. A line with more is rejected with
   `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
   limit of the connection class.
