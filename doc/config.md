@@ -46,6 +46,20 @@ Basic server info.
         id          = 0                             # server ID (must be unique and integral)
         casemapping = 'rfc1459'                     # 'rfc1459' or 'ascii'
                                                     # you MUST use rfc1459 if using TS6
+        icon        = 'https://example.org/icon.png'  # network icon URL (optional)
+
+`icon` is advertised in RPL_ISUPPORT as `draft/ICON` (the draft IRCv3
+[network icon](https://ircv3.net/specs/extensions/network-icon) token) so
+clients can show it next to the network name. It's left out of RPL_ISUPPORT
+when not set. It must be an `http` or `https` URL with no spaces; use `https`,
+since clients may refuse to fetch an icon over plain `http`. An `icon` that
+isn't one is not advertised, and the server logs a warning. The URL is passed
+through as written, so it may contain the `{size}` template, which clients
+replace with the size they want in pixels (e.g.
+`https://example.org/icon.png?size={size}`); the server hosting the image
+should also answer the literal `{size}` with a default size. The image should
+be square. juno doesn't serve it; host it wherever clients can reach it.
+
 ## Modes
 
 Mode definitions. These are omitted from the example configuration because,

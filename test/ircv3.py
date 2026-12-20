@@ -3851,6 +3851,43 @@ def confset_writes_only_where_the_file_says():
     assert l and 'include blocks' in l, f'include written: {l}'
     assert a_conf() == before, 'file changed for an include block'
 
+# --- draft/ICON in RPL_ISUPPORT ---
+
+# the values of an ISUPPORT token that c sees in 005 after VERSION
+def isupport_values(c, token):
+    mark = len(c.log)
+    c.send('VERSION')
+    c.wait(' 005 ')
+    c.read(0.5)
+    return [t.split('=', 1)[1] if '=' in t else ''
+            for l in find(c.log[mark:], lambda l: ' 005 ' in l)
+            for t in strip_tags(l).split(' :')[0].split()[3:]
+            if t.split('=', 1)[0] == token]
+
+# b.test's [ server ] icon is set with CONFSET, which b.test doesn't save
+@test
+def icon_isupport():
+    o = oper('ic', B)
+    assert isupport_values(o, 'draft/ICON') == [], 'advertised without icon'
+    def set_icon(value):
+        o.send(f'CONFSET b.test server/icon :{value}')
+        assert wait_for(o, lambda l: 'Set [ server ] icon' in l), \
+            f'no reply to CONFSET {value}'
+    try:
+        url = 'https://example.org/icon.png?size={size}'
+        set_icon(f'"{url}"')
+        vals = isupport_values(o, 'draft/ICON')
+        assert vals == [url], f'draft/ICON is {vals}'
+
+        # not a URL: left out
+        set_icon('"not a url"')
+        vals = isupport_values(o, 'draft/ICON')
+        assert vals == [], f'bad icon advertised: {vals}'
+    finally:
+        o.send('CONFDEL b.test server/icon')
+        wait_for(o, lambda l: 'Set [ server ] icon' in l)
+    assert isupport_values(o, 'draft/ICON') == [], 'advertised after CONFDEL'
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")

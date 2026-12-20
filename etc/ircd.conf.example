@@ -12,6 +12,7 @@
     id          = 0                             # server ID (must be a unique integer)
     casemapping = 'rfc1459'                     # 'rfc1459' or 'ascii'
                                                 # you MUST use rfc1459 if using TS6
+   #icon        = 'https://example.org/icon.png' # network icon URL (draft/ICON)
 
 # Modules to load automatically
 # See doc/modules.md for all available modules
