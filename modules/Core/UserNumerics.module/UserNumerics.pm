@@ -55,7 +55,7 @@ our %user_numerics = (
     RPL_LOCALUSERS       => [265, '%d %d :Current local users %d, max %d'                                 ],
     RPL_GLOBALUSERS      => [266, '%d %d :Current global users %d, max %d'                                ],
     RPL_WHOISCERTFP      => [276, '%s :has client certificate fingerprint %s'                             ],
-    RPL_AWAY             => [301, '%s :%s'                                                                ],
+    RPL_AWAY             => [301, \&rpl_away                                                              ],
     RPL_USERHOST         => [302, ':%s'                                                                   ],
     RPL_ISON             => [303, ':%s'                                                                   ],
     RPL_UNAWAY           => [305, ':You are no longer marked as away'                                     ],
@@ -262,6 +262,13 @@ sub rpl_time {
     my ($user, $ts) = @_;
     my $time = POSIX::strftime('%A %B %d %Y %H:%M:%S %z (%Z)', localtime $ts);
     return "$$me{name} :$time";
+}
+
+# RPL_AWAY. 'AWAY *' is shown as something readable to users without
+# draft/pre-away.
+sub rpl_away {
+    my ($user, $nick, $reason) = @_;
+    return "$nick :".user::away_reason_for($reason, $user);
 }
 
 $mod
