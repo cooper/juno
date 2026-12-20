@@ -27,6 +27,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [labeled-response](https://ircv3.net/specs/extensions/labeled-response)
 * [server-time](https://ircv3.net/specs/extensions/server-time)
 * [bot-mode](https://ircv3.net/specs/extensions/bot-mode)
+* [draft/oper-tag](https://ircv3.net/specs/extensions/oper-tag)
+  (work in progress; see [User options](config.md#user-options))
 * [standard-replies](https://ircv3.net/specs/extensions/standard-replies)
 * [setname](https://ircv3.net/specs/extensions/setname)
   (with the [Setname](modules.md#setname) module)
@@ -40,7 +42,13 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   and `time` from the first juno server they reach.
 * Each tag is only sent to clients with the capability it belongs to: `account`
   with `account-tag`, `batch` with `batch`, `label` with `labeled-response`,
-  `time` with `server-time`, and all others with `message-tags`.
+  `time` with `server-time`, `draft/oper` with `draft/oper-tag`, and all others
+  with `message-tags`.
+* `draft/oper` is on messages from users who are IRC operators, on this server
+  or any other, wherever `account` and `bot` are: `PRIVMSG`, `NOTICE`,
+  `TAGMSG`, and what users send to their channels, like `JOIN`, `PART`,
+  `KICK`, `MODE`, `TOPIC`, `NICK` and `QUIT`. Numerics aren't tagged. Whether it has a value,
+  and who sees it, is set with `[ users ] oper_tag`.
 * Client-only tags can be blocked with `[ users ] client_tag_deny` (see
   [User options](config.md#user-options)), which is advertised as
   `CLIENTTAGDENY` in `RPL_ISUPPORT`. With nothing blocked, the token isn't

@@ -108,6 +108,10 @@
    #client_tag_deny = [ '*', '-typing' ]        # client-only tags (without the +) not to relay
                                                 # '*' blocks all; '-name' exempts one from '*'
 
+   #oper_tag = 'opers'                          # draft/oper tag on messages from opers: off,
+                                                # on (no value), 'opers' (account to opers
+                                                # only) or 'all' (account to everyone)
+
 # Channel options
 
 [ channels ]

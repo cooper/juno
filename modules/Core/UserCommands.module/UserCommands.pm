@@ -215,6 +215,7 @@ sub init {
     $mod->register_capability('standard-replies');
     $mod->register_capability('server-time');
     $mod->register_capability('labeled-response');
+    $mod->register_capability('draft/oper-tag');
 
     return 1;
 }

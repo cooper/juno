@@ -58,9 +58,11 @@ say $data; # :nick!ident@host PRIVMSG #channel :Hello everyone!
 * __$target__ - _optional_, the user or connection the data is for. only the
   tags it has the capabilities for are included: `account` requires
   `account-tag`, `batch` requires `batch`, `label` requires `labeled-response`,
-  `time` requires `server-time`, and all other tags require `message-tags`.
-  without a target, the data as it was received (if any) is returned, or else
-  all tags are included
+  `time` requires `server-time`, `draft/oper` requires `draft/oper-tag`, and
+  all other tags require `message-tags`. the value of `draft/oper` is only
+  shown to opers, unless `[ users ] oper_tag` is `'all'`. without a target,
+  the data as it was received (if any) is returned, or else all tags are
+  included
 
 Tags from the server come before client-only tags. Connection and user send
 methods serialize message objects with the recipient as the target, so a
@@ -297,7 +299,15 @@ Returns the tags shared by every copy of a `PRIVMSG`, `NOTICE`, or `TAGMSG`.
   the client has the `message-tags` capability. otherwise, new ones are made.
   client-only tags blocked by `client_tag_deny()` are left out either way
 
-The `account` and `bot` tags describe the source as this server knows it.
+The `account`, `bot` and `draft/oper` tags describe the source as this server
+knows it.
+
+### message::oper_tag($user)
+
+Returns the value of the `draft/oper` tag for messages from a user, or nothing
+if the user isn't an IRC operator or `[ users ] oper_tag` is off. The value is
+the user's account name if they're logged in and `oper_tag` is `'opers'` or
+`'all'`, and otherwise `$message::TRUE` (the tag without a value).
 
 ## Message batch
 
