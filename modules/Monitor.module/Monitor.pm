@@ -105,8 +105,8 @@ sub check_targets {
         return;
     }
 
-    # convert to a list
-    $targets = [ split /,/, $targets ]
+    # convert to a list, skipping empty entries (a,,b)
+    $targets = [ grep length, split /,/, $targets ]
         unless ref $targets;
 
     return $targets;
@@ -131,7 +131,8 @@ sub monitor_add {
     my (@good, @bad, @limited);
     my $their_monitor = $user->{monitor} ||= [];
     my %already_have  = map { $_ => 1 } @$their_monitor;
-    while (my $nick = shift @$targets) {
+    while (@$targets) {
+        my $nick = shift @$targets;
 
         # limit reached
         if ($limit && @$their_monitor >= $limit) {
