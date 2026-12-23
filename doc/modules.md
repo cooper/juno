@@ -23,7 +23,7 @@ Module                                              | Provides
 [Channel::Fantasy](#channelfantasy)                 | Channel fantasy commands
 [Channel::Forward](#channelforward)                 | Channel forwarding (+f, +F, +Q)
 [Channel::Invite](#channelinvite)                   | Channel invitations (`INVITE`, +i, +I, +g)
-[Channel::JoinThrottle](#channeljoin)               | Channel join throttle (+j)
+[Channel::JoinThrottle](#channeljointhrottle)       | Channel join throttle (+j)
 [Channel::Key](#channelkey)                         | Channel keyword (+k)
 [Channel::Knock](#channelknock)                     | Channel knocking (`KNOCK`)
 [Channel::LargeList](#channellargelist)             | Channel list mode limit increase (+L)
