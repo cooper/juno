@@ -1510,6 +1510,30 @@ def channel_names_with_bad_characters_rejected():
             f'{ok!r} not listed for {c.nick}: {lines}'
 
 @test
+def refused_join_leaves_no_empty_channel():
+    # a user in max_channel (100) channels who joins one that doesn't exist
+    # gets ERR_TOOMANYCHANNELS. the channel was created anyway and left empty:
+    # it showed in LIST, and the next user to join it didn't get the channel
+    # automodes (+q and +o).
+    full = client('jf', A, caps=[])
+    other = client('jo', A, caps=[])
+    n = next(_n)
+    names = [f'#jf{n}x{i}' for i in range(100)]
+    for i in range(0, 100, 20):
+        full.send('JOIN ' + ','.join(names[i:i + 20]))
+    full.wait(f' 366 {full.nick} {names[-1]} ', t=15)
+    ch = f'#jf{n}new'
+    full.send(f'JOIN {ch}')
+    la = drain(full)[0]
+    assert find(la, lambda l: cmd_of(l) == '405' and f' {ch} :' in l), \
+        f'no ERR_TOOMANYCHANNELS: {la}'
+    assert not listed(other, ch), f'{ch} exists after the refused join'
+    other.send(f'JOIN {ch}')
+    other.wait(' 366 ')
+    members = chan_state(other, ch)[2]
+    assert members == [f'~{other.nick}'], f'{ch} members: {members}'
+
+@test
 def invite_with_space_in_channel_name_rejected():
     # 'INVITE nick :#chan 1' reached b.test as an invitation to #chan, which
     # let the target into it although it was invite-only
