@@ -876,8 +876,9 @@ sub ison {
     my ($user, $event, @args) = @_;
     my @found;
 
-    # for each nick, lookup and add if exists.
-    foreach my $nick (@args) {
+    # for each nick, lookup and add if exists. the nicks can be separate
+    # parameters or space-separated in one (ISON :nick1 nick2).
+    foreach my $nick (map { split ' ' } @args) {
         my $user = $pool->lookup_user_nick(col($nick));
         push @found, $user->{nick} if $user;
     }
