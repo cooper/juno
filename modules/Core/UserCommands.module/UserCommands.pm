@@ -547,7 +547,7 @@ sub add_join_callbacks {
 
 # join a channel
 sub _join {
-    my ($user, $event, $given, $channel_key) = @_;
+    my ($user, $event, $given, $keys) = @_;
 
     # JOIN 0 = part all channels.
     if ($given eq '0') {
@@ -555,8 +555,13 @@ sub _join {
         return 1;
     }
 
+    # keys are comma-separated too, matched to the channels in order:
+    # JOIN #a,#b,#c keyA,keyB
+    my @keys = split /,/, $keys // '';
+
     # comma-separated list.
     foreach my $ch_name (split /,/, $given) {
+        my $channel_key = shift @keys;
 
         # make sure it's a valid name.
         if (!utils::validchan($ch_name)) {
@@ -876,8 +881,9 @@ sub ison {
     my ($user, $event, @args) = @_;
     my @found;
 
-    # for each nick, lookup and add if exists.
-    foreach my $nick (@args) {
+    # for each nick, lookup and add if exists. the nicks can be separate
+    # parameters or space-separated in one (ISON :nick1 nick2).
+    foreach my $nick (map { split ' ' } @args) {
         my $user = $pool->lookup_user_nick(col($nick));
         push @found, $user->{nick} if $user;
     }
@@ -1256,8 +1262,8 @@ sub who_query {
 sub topic {
     my ($user, $event, $channel, $new_topic) = @_;
 
-    # setting topic.
-    if (length $new_topic) {
+    # setting topic. an empty topic (TOPIC #channel :) clears it.
+    if (defined $new_topic) {
         my $can = (!$channel->is_mode('protect_topic')) ?
             1 : $channel->user_has_basic_status($user);
 
@@ -1446,7 +1452,7 @@ sub kick {
 
     # target user is not in channel.
     if (!$channel->has_user($t_user)) {
-        $user->numeric(ERR_USERNOTINCHANNEL => $channel->name, $t_user->{nick});
+        $user->numeric(ERR_USERNOTINCHANNEL => $t_user->{nick}, $channel->name);
         return;
     }
 
@@ -1739,7 +1745,7 @@ sub userhost {
         next unless $usr;
         my $oper = $usr->is_mode('ircop') ? '*' : '';
         my $away = exists $usr->{away}    ? '-' : '+';
-        push @strs, $usr->{nick}."$oper=$away".$usr->full;
+        push @strs, "$$usr{nick}$oper=$away$$usr{ident}\@$$usr{cloak}";
     }
 
     $user->numeric(RPL_USERHOST => join ' ', @strs);

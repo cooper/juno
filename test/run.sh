@@ -195,10 +195,9 @@ setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
 # c.test isn't linked to a.test or b.test. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
 # it also keeps permanent channels, which a test restarts it to check.
-# e.test, below, links to it.
-setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "$C_LISTEN" 'Account
-    Channel::Permanent' \
-"[ accounts ]
+# e.test, below, links to it and runs Account too; their accounts are synced.
+# the link is plaintext, so it needs unsafe_plaintext_accounts.
+ACCOUNTS_CONF="[ accounts ]
     ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'
     ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=test'
     oauth_introspect_url = 'http://127.0.0.1:$OAUTH_PORT/oauth2/token/introspect'
@@ -211,7 +210,11 @@ setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "$C_LISTEN" 'Account
     register_email_req   = off
     register_tls_only    = off
     register_per_ip      = 1000
-    register_reserved    = [ 'reserved', 'staff-*' ]
+    register_reserved    = [ 'reserved', 'staff-*' ]"
+setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" \
+    'unsafe_plaintext_accounts = on' "$C_LISTEN" 'Account
+    Channel::Permanent' \
+"$ACCOUNTS_CONF
 [ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]
@@ -234,11 +237,14 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
     register_timeout = 2
     register_per_ip  = 2"
 
-# e.test is an ordinary server linked to c.test, so c.test's accounts are used
-# from another server too. like c.test, it opers carol by account.
+# e.test is linked to c.test and also runs Account, with the same identity
+# provider. accounts registered on either are synced to the other, and each
+# serves its own clients. like c.test, it opers carol by account.
 setup e 4 "$E_CLIENT" "$E_SERVER" c "$C_SERVER" 'autoconnect
-    auto_timer       = 3' '' '' \
-"[ oper: byaccount ]
+    auto_timer       = 3
+    unsafe_plaintext_accounts = on' '' Account \
+"$ACCOUNTS_CONF
+[ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]
     account = [ 'carol' ]
