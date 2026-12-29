@@ -881,6 +881,13 @@ sub su {
     my ($server, $msg, $source_serv, $serv_mask, $user, $act_name) = @_;
     $msg->{encap_forwarded}++;
 
+    # only services may change a user's account (issue #201).
+    if (!$source_serv->is_services) {
+        L("ignoring SU for $$user{nick} from $$source_serv{name}, ".
+          'which is not a services server');
+        return;
+    }
+
     # no account name = logout.
     if (!length $act_name) {
         D("TS6 logout $$user{nick}");

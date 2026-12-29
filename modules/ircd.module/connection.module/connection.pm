@@ -606,6 +606,34 @@ sub numeric {
     return 1;
 }
 
+# send RPL_ISUPPORT to a client, registered or not. with batch and
+# draft/extended-isupport, the lines are sent in a draft/isupport batch, and
+# no 005 is ever sent outside of one.
+# https://ircv3.net/specs/extensions/extended-isupport
+sub send_isupport {
+    my $conn = shift;
+    return if $conn->server;
+    my ($num, $code) = @{ $pool->numeric('RPL_ISUPPORT') || [] };
+    return if ref $code ne 'CODE';
+
+    my $source = ":$$me{name}";
+    my $nick   = ($conn->user || $conn)->{nick} // '*';
+    my @lines  = map "$source $num $nick $_", $code->($conn->user || $conn);
+    return if !@lines;
+
+    if ($conn->has_cap('batch') && $conn->has_cap('draft/extended-isupport')) {
+        my $id = message::new_batch_id();
+        @lines = (
+            "$source BATCH +$id draft/isupport",
+            (map _add_tag($_, "batch=$id"), @lines),
+            "$source BATCH -$id"
+        );
+    }
+
+    $conn->send(@lines);
+    return 1;
+}
+
 # what protocols might this be, according to the port?
 sub possible_protocols {
     my ($conn, @protos) = shift;

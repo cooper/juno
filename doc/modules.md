@@ -23,7 +23,7 @@ Module                                              | Provides
 [Channel::Fantasy](#channelfantasy)                 | Channel fantasy commands
 [Channel::Forward](#channelforward)                 | Channel forwarding (+f, +F, +Q)
 [Channel::Invite](#channelinvite)                   | Channel invitations (`INVITE`, +i, +I, +g)
-[Channel::JoinThrottle](#channeljoin)               | Channel join throttle (+j)
+[Channel::JoinThrottle](#channeljointhrottle)       | Channel join throttle (+j)
 [Channel::Key](#channelkey)                         | Channel keyword (+k)
 [Channel::Knock](#channelknock)                     | Channel knocking (`KNOCK`)
 [Channel::LargeList](#channellargelist)             | Channel list mode limit increase (+L)
@@ -249,7 +249,10 @@ Atheme. Logins are applied and propagated like any other (`SU`/`LOGIN`, and the
 account in `UID`/`EUID`), and a remote client's server is told the account with
 `SVSLOGIN`/`SASLSET`. A charybdis or solanum server only accepts `SVSLOGIN` and
 `SU` from servers in its `service {}` block, so the juno server running Account
-must be listed there.
+must be listed there. juno has the same rule for TS6 links: another juno server
+linked to it over TS6 (rather than JELP) only accepts them if that link's
+`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on, or if
+the Account server's name is listed in its `[ services ] servers`.
 
 There should be only one SASL agent on a network: don't load Account on a
 network that also has services providing SASL. Checking credentials happens in
@@ -301,6 +304,56 @@ connection, and a limited number of times per IP address. With `register_url`
 set, each registration is first sent to a hook which can create the account
 in an outside directory, or refuse it; see
 [registration hook](config.md#registration-hook).
+
+### Administration
+
+Opers with the [`accounts`](oper_flags.md#accounts) flag can list, look up
+and delete accounts, with a command on the server running Account, or through
+NickServ from any server:
+
+```
+ACCOUNTS [LIST [mask]]          /msg NickServ LIST [mask]
+ACCOUNTS SHOW <account>         /msg NickServ INFO <account>
+ACCOUNTS DELETE <account>       /msg NickServ DROP <account>
+```
+Replies are notices. `LIST` shows the accounts whose names match the mask
+(`*` and `?` wildcards; everything without one), with how each can log in: a
+local password, certificates, or the directory. Only accounts with a password
+or certificate here are known to juno, so one that's only in the directory is
+listed only while someone is logged in to it. At most 100 are shown.
+
+`SHOW` gives when the account was registered and from which address, its
+email address, its certificates, whether the directory has it (when names can
+be looked up there), who's logged in to it and from which servers, and which
+of this server's oper blocks name it.
+
+`DELETE` removes the account's local password and certificates and logs out
+everyone logged in to it, on every server. Someone opered by logging in to it
+stops being an oper. With `register_url` set, the hook is asked to remove it
+from the directory too (see [registration hook](config.md#registration-hook)),
+and the reply says whether it did. Without a hook, an account that's also in
+the directory is left there and can still log in, and the reply says so.
+
+An account's owner can delete their own, while logged in to it:
+
+```
+/msg NickServ DROP <account> <password>
+```
+
+Every use is an [oper notice](oper_notices.md#accounts), and so is logged:
+who listed, looked up or deleted what, and wrong passwords given to `DROP`.
+
+What's left behind:
+
+* **The name is held back.** A deleted name can't be registered again for
+  `delete_hold` days (30 by default), so nobody can register it and step into
+  channel access lists that still name it.
+* **Channel access entries** (`+A`) that name the account are left alone.
+  They're the channel's, and the hold gives its operators time to remove them.
+* **Servers that were split** when the account was deleted still have their
+  clients logged in to it. When such a server links again, those clients are
+  logged out. Someone who logs in to the name again through the directory
+  takes it off the deleted list, so they aren't logged out on later links.
 
 See [`[ accounts ]`](config.md#accounts) for the configuration.
 

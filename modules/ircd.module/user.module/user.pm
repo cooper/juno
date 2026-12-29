@@ -235,6 +235,9 @@ sub do_oper {
     my ($user, $oper_name) = @_;
     my %oper = $conf->hash_of_block([ 'oper', $oper_name ]);
 
+    # whatever opers the user now, it's not only an account (see below).
+    delete $user->{oper_account};
+
     # flags in their own oper block.
     my @privs = ref_to_list($oper{flags});
     my @notis = ref_to_list($oper{notices});
@@ -288,6 +291,7 @@ sub oper_by_account {
         }
 
         $user->do_oper($oper_name) or return;
+        $user->{oper_account} = $act_name;
         notice(user_opered_account =>
             $user->notice_info, $oper_name, $user->{account}{name});
         return $oper_name;
@@ -793,6 +797,17 @@ sub do_logout_local {
         if $user->is_local && !$no_num;
 
     notice(user_logged_out => $user->notice_info, $old->{name});
+
+    # a local user opered by this account isn't an oper without it. (that's
+    # being logged out, which services do when an account is deleted;
+    # switching to another account doesn't deoper.)
+    if ($user->is_local && $user->{oper_account} &&
+      lc $user->{oper_account} eq lc $old->{name}) {
+        delete $user->{oper_account};
+        my $mode = $user->{server}->umode_letter('ircop');
+        $user->do_mode_string("-$mode", 1) if $user->is_mode('ircop');
+    }
+
     return 1;
 }
 
@@ -1152,6 +1167,9 @@ sub sendwarn { &_check_local or return; shift->conn->sendwarn(@_) }
 sub sendfail { &_check_local or return; shift->conn->sendfail(@_) }
 sub sendstd_cap { &_check_local or return; shift->conn->sendstd_cap(@_) }
 
+# RPL_ISUPPORT, in a draft/isupport batch if the user has the caps for it.
+sub send_isupport { &_check_local or return; shift->conn->send_isupport }
+
 # labeled-response: see connection::label_async().
 sub label_async { my $conn = shift->conn or return; $conn->label_async }
 
@@ -1318,7 +1336,7 @@ sub _new_connection {
         $pool->user_mode_string,
         $pool->channel_mode_string
     );
-    $user->numeric('RPL_ISUPPORT');
+    $user->send_isupport;
     $user->numeric(RPL_YOURID => $user->{uid})
         if conf('users', 'notify_uid');
 

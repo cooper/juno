@@ -97,16 +97,23 @@ class C:
                         f'log tail: {s.log[-10:]}')
 
 # wait for the servers to be linked
+def linked(port, name, n='linkwait'):
+    try:
+        c = C(n, port)
+        c.send('LINKS')
+        return any(name in l for l in c.read(1.5))
+    except Exception:
+        return False
+
 if '--wait-link' in sys.argv:
     end = time.time() + 30
+    links = [(A, 'b.test')]
+    if os.environ.get('JUNO_TEST_E'):
+        links.append((int(os.environ['JUNO_TEST_C']), 'e.test'))
     while time.time() < end:
-        try:
-            c = C('linkwait', A)
-            c.send('LINKS')
-            if any('b.test' in l for l in c.read(1.5)):
-                sys.exit(0)
-        except Exception:
-            pass
+        links = [l for l in links if not linked(*l)]
+        if not links:
+            sys.exit(0)
         time.sleep(1)
     sys.exit('servers did not link')
 
@@ -299,15 +306,17 @@ class Fake:
         s.sock.close()
         time.sleep(1)       # let a.test notice
 
-# a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test
+# a fake TS6 server, fake6.test (SID 9ZZ), linked to a.test. with
+# name='services6.test' it is linked as atheme, so it counts as services.
 class Fake6(Fake):
-    def __init__(s, port=A_TS6):
+    def __init__(s, port=A_TS6, name='fake6.test', sid='9ZZ'):
         s.sock = raw(port)
         s.buf, s.log = b'', []
-        s.send('PASS test TS 6 :9ZZ',
+        s.name, s.sid = name, sid
+        s.send(f'PASS test TS 6 :{sid}',
                'CAPAB :QS EX CHW IE KLN KNOCK TB UNKLN CLUSTER ENCAP SERVICES '
                'RSFNC SAVE EUID EOPMOD BAN MLOCK',
-               'SERVER fake6.test 1 :fake ts6',
+               f'SERVER {name} 1 :fake ts6',
                f'SVINFO 6 6 0 :{int(time.time())}')
         s.ready = s.wait(lambda l: cmd_of(l) in ('SVINFO', 'ERROR')
                          or l == '<closed>', 10)
@@ -316,7 +325,7 @@ class Fake6(Fake):
 
     def pong(s, ping):
         source = ping[1:].split(' ')[0] if ping.startswith(':') else None
-        s.send(f':9ZZ PONG fake6.test :{source or params_of(ping)[0]}')
+        s.send(f':{s.sid} PONG {s.name} :{source or params_of(ping)[0]}')
 
     # the TS6 UID a.test gave a user, from its burst or a later EUID
     def uid(s, nick):
@@ -345,6 +354,123 @@ def isupport_tokens():
         toks.update(t.split('=')[0] for t in strip_tags(l).split(' :')[0].split()[3:])
     for t in ['UTF8ONLY', 'BOT']:
         assert t in toks, f'{t} missing from ISUPPORT: {sorted(toks)}'
+
+# --- draft/extended-isupport ---
+
+EI = 'draft/extended-isupport'
+
+# the 005s in lines. if batched, each must be in a draft/isupport batch which
+# has nothing else in it; otherwise, none may be.
+def isupport_lines(lines, batched):
+    isup = find(lines, lambda l: cmd_of(l) == '005')
+    assert isup, f'no 005: {lines}'
+    if not batched:
+        assert not find(lines, lambda l: 'draft/isupport' in l), \
+            f'draft/isupport batch sent: {lines}'
+        assert not find(isup, lambda l: 'batch' in tags_of(l)), \
+            f'005 in a batch: {isup}'
+        return isup
+    open_ = {}
+    for l in lines:
+        c, p, ref = cmd_of(l), params_of(l), tags_of(l).get('batch')
+        if c == 'BATCH' and p[0][0] == '+' and p[1:2] == ['draft/isupport']:
+            open_[p[0][1:]] = 0
+        elif c == 'BATCH' and p[0][0] == '-' and p[0][1:] in open_:
+            assert open_.pop(p[0][1:]), f'empty draft/isupport batch: {lines}'
+        elif ref in open_:
+            assert c == '005', f'{c} in a draft/isupport batch: {l}'
+            open_[ref] += 1
+        else:
+            assert c != '005', f'005 outside a draft/isupport batch: {l}'
+    assert not open_, f'draft/isupport batch not ended: {lines}'
+    return isup
+
+def isupport_toks(isup):
+    toks = {}
+    for l in isup:
+        for t in params_of(l)[1:-1]:
+            k, _, v = t.partition('=')
+            toks[k] = v
+    return toks
+
+# a connection which requests caps (one CAP REQ each), sends ISUPPORT, and
+# then registers. returns its nick and what it read before and after NICK.
+def isupport_prereg(*reqs):
+    s, n = raw(), nick('ip')
+    s.sendall(b'CAP LS 302\r\n')
+    for r in reqs:
+        s.sendall(f'CAP REQ :{r}\r\n'.encode())
+    acks = find(raw_read(s, 0.8), lambda l: ' ACK ' in l)
+    assert len(acks) == len(reqs), f'not acknowledged: {reqs}'
+    s.sendall(b'ISUPPORT\r\n')
+    before = raw_read(s, 1)
+    s.sendall(f'NICK {n}\r\nUSER u 0 * :r\r\nCAP END\r\n'.encode())
+    after = raw_read(s, 2)
+    s.close()
+    return n, before, after
+
+@test
+def isupport_command():
+    assert EI in CAPS, f'{EI} not offered: {sorted(CAPS)}'
+    for caps, batched in (([], False), (['batch'], False), ([EI], False),
+                          (['batch', EI], True)):
+        c = client('ic', A, caps=caps)
+        assert c.acked == caps, f'not acknowledged: {caps}'
+
+        # at registration, in reply to ISUPPORT, and with VERSION
+        reg = isupport_toks(isupport_lines(c.log, batched))
+        assert 'CHANLIMIT' in reg and 'NETWORK' in reg, f'{caps}: {reg}'
+        c.send('ISUPPORT')
+        isup = isupport_lines(c.read(1), batched)
+        assert isupport_toks(isup) == reg, f'{caps}: ISUPPORT differs'
+        assert all(params_of(l)[0] == c.nick for l in isup), isup
+        c.send('VERSION')
+        isupport_lines(c.read(1), batched)
+
+@test
+def isupport_before_registration():
+    # in either order, and with the caps in separate requests
+    for reqs, batched in (([EI], False), (['batch', EI], True),
+                          ([EI, 'batch'], True)):
+        n, before, after = isupport_prereg(*reqs)
+        isup = isupport_lines(before, batched)
+        assert all(params_of(l)[0] == '*' for l in isup), isup
+        early = isupport_toks(isup)
+        assert 'NETWORK' in early and 'NICKLEN' in early, f'{reqs}: {early}'
+
+        # the class isn't known yet, so CHANLIMIT and MONITOR come at
+        # registration, with the rest of the list
+        assert 'CHANLIMIT' not in early and 'MONITOR' not in early, early
+        assert find(after, lambda l: cmd_of(l) == '001'), f'no 001: {after}'
+        isup = isupport_lines(after, batched)
+        assert all(params_of(l)[0] == n for l in isup), isup
+        full = isupport_toks(isup)
+        assert 'CHANLIMIT' in full and 'MONITOR' in full, f'{reqs}: {full}'
+        assert set(early) <= set(full), f'missing: {set(early) - set(full)}'
+
+@test
+def isupport_before_registration_needs_cap():
+    s = raw()
+    s.sendall(b'CAP LS 302\r\nCAP REQ :batch\r\nISUPPORT\r\n')
+    lines = raw_read(s, 1)
+    s.close()
+    assert not find(lines, lambda l: cmd_of(l) == '005'), f'005 sent: {lines}'
+    assert find(lines, lambda l: cmd_of(l) == '421' and 'ISUPPORT' in l), \
+        f'no 421: {lines}'
+
+@test
+def isupport_labeled():
+    # the draft/isupport batch is nested in the labeled-response batch
+    c = client('il', A, caps=['batch', EI, 'labeled-response', 'message-tags'])
+    c.send('@label=isup ISUPPORT')
+    lines = c.read(1)
+    isupport_lines(lines, True)
+    start = find(lines, lambda l: tags_of(l).get('label') == 'isup')
+    assert start and 'labeled-response' in start[0], f'not labeled: {lines}'
+    ref = params_of(start[0])[0][1:]
+    inner = find(lines, lambda l: 'draft/isupport' in l)
+    assert inner and tags_of(inner[0]).get('batch') == ref, \
+        f'not nested: {lines}'
 
 def privmsg_scenario(cmdline_tags='+example=a\\sb;+draft/react=lol', text='hello world'):
     a = client('pa', A, caps=ALL)
@@ -855,6 +981,32 @@ def monitor_isupport_and_duplicates():
     assert lst and lst[0].split(' :', 1)[1].lower().split(',').count(t.lower()) == 1, lst
 
 @test
+def monitor_skips_empty_targets():
+    c = client('me', A, caps=[])
+    t1, t2 = nick('mt'), nick('mt')
+    c.send(f'MONITOR + {t1},,{t2},')
+    c.read(0.5)
+    c.send('MONITOR L')
+    lst = find(c.read(0.8), lambda l: ' 732 ' in l)
+    got = ','.join(l.split(' :', 1)[1] for l in lst).lower().split(',')
+    assert sorted(got) == sorted([t1.lower(), t2.lower()]), lst
+
+@test
+def info_and_lusers_numerics():
+    c = client('in', A, caps=[])
+    c.send('INFO')
+    lines = c.read(1.5)
+    info = find(lines, lambda l: cmd_of(l) in ('371', '372'))
+    assert info and all(cmd_of(l) == '371' for l in info), \
+        f'INFO lines should be RPL_INFO (371), not RPL_MOTD (372): {info[:3]}'
+    end = find(lines, lambda l: cmd_of(l) == '374')
+    assert end and params_of(end[0])[1:] == ['End of INFO list'], end
+    c.send('LUSERS')
+    me = find(c.read(1), lambda l: cmd_of(l) == '255')
+    assert me and len(params_of(me[0])) == 2 \
+        and params_of(me[0])[1].startswith('I have '), me
+
+@test
 def monitor_quit_is_offline_and_remove_is_per_user():
     tn = nick('mq')
     w1 = client('mw', A, caps=[])
@@ -1287,6 +1439,200 @@ def sasl_external_sends_certfp():
     finally:
         f.close()
 
+# --- SU and SVSLOGIN only from services (#201) ---
+
+def services6():
+    f = Fake6(name='services6.test', sid='9SV')
+    assert f.ready, f'TS6 link as services failed: {f.log}'
+    return f
+
+# the account c sees in a WHOIS for nick n, or None
+def whois_account(c, n):
+    pos = len(c.log)
+    c.send(f'WHOIS {n}')
+    c.wait(' 318 ')
+    l = find(c.log[pos:], lambda l: cmd_of(l) == '330')
+    return params_of(l[0])[2] if l else None
+
+@test
+def ts6_su_only_from_services():
+    u = client('su', A, caps=[])
+    w = client('sw', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    sv = services6()
+    try:
+        uid = f6.uid(u.nick)
+        assert sv.uid(u.nick) == uid
+
+        # from an ordinary server: dropped, logged and not forwarded
+        pos = log_size()
+        f6.send(f':9ZZ ENCAP * SU {uid} mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in by fake6.test'
+        assert whois_account(w, u.nick) is None, 'logged in on b.test'
+        assert not find(sv.read(0.5), lambda l: ' SU ' in l), \
+            'SU from fake6.test forwarded'
+        log = log_since(pos)
+        assert 'ignoring SU' in log and 'fake6.test' in log, log[-500:]
+
+        # from services: applied and forwarded
+        sv.send(f':9SV ENCAP * SU {uid} alice')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'not logged in by services'
+        assert whois_account(w, u.nick) == 'alice', 'login not on b.test'
+        assert f6.wait(lambda l: l.endswith(f' SU {uid} alice')), \
+            f'login not forwarded to fake6.test: {f6.log[-5:]}'
+
+        # an ordinary server can't log them out either
+        f6.send(f':9ZZ ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'logged out by fake6.test'
+
+        sv.send(f':9SV ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'not logged out by services'
+        assert whois_account(w, u.nick) is None, 'logout not on b.test'
+    finally:
+        f6.close()
+        sv.close()
+
+@test
+def ts6_svslogin_only_from_services():
+    u = client('sl', A, caps=[])
+    w = client('sm', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    sv = services6()
+    try:
+        uid, wuid = f6.uid(u.nick), f6.uid(w.nick)
+
+        # from an ordinary server: dropped and logged, whether for a.test
+        # itself or to be forwarded to b.test
+        pos = log_size()
+        f6.send(f':9ZZ ENCAP a.test SVSLOGIN {uid} * * * mallory',
+                f':9ZZ ENCAP b.test SVSLOGIN {wuid} * * * mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in by fake6.test'
+        assert whois_account(w, w.nick) is None, 'logged in on b.test'
+        log = log_since(pos)
+        assert log.count('ignoring SVSLOGIN') == 2 and 'fake6.test' in log, \
+            log[-500:]
+
+        # from services: applied here and forwarded to b.test
+        sv.send(f':9SV ENCAP a.test SVSLOGIN {uid} * * * alice',
+                f':9SV ENCAP b.test SVSLOGIN {wuid} * * * bob')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'not logged in by services'
+        assert whois_account(w, w.nick) == 'bob', 'not forwarded to b.test'
+    finally:
+        f6.close()
+        sv.close()
+
+@test
+def ts6_login_from_ordinary_server():
+    c = client('lo', A, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    try:
+        n, uid = nick('lr'), '9ZZAAAALO'
+        f6.send(f':9ZZ EUID {n} 1 {int(time.time())} +i u fake.host 0 {uid} '
+                'fake.host * :remote user',
+                f':{uid} ENCAP * LOGIN carol')
+        time.sleep(1)
+        assert whois_account(c, n) == 'carol', 'LOGIN from fake6.test ignored'
+    finally:
+        f6.close()
+
+# --- services behind another server, listed by name (#352) ---
+
+# a.test's ircd.conf, beside its log
+A_CONF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(LOG))),
+                      'etc', 'ircd.conf') if LOG else ''
+
+def a_conf():
+    with open(A_CONF) as f:
+        return f.read()
+
+# a.test's configuration text with servers = masks in [ services ]
+def with_services_servers(text, masks):
+    listed = ', '.join(f"'{m}'" for m in masks)
+    new, n = re.subn(r'^\[ *services *\][^\n]*\n',
+                     lambda m: f'{m.group(0)}    servers = [ {listed} ]\n',
+                     text, count=1, flags=re.M)
+    assert n == 1, 'no [ services ] block in a.test.conf'
+    return new
+
+# write a.test's configuration file and REHASH as an oper
+def a_rehash(oper, text):
+    with open(A_CONF, 'w') as f:
+        f.write(text)
+    oper.send('REHASH')
+    oper.read(1.5)
+
+@test
+def ts6_services_listed_by_name():
+    if not A_CONF:
+        raise Skip('JUNO_TEST_LOG is not set')
+    original = a_conf()
+    op = client('ho', A, caps=[])
+    op.send('OPER admin test')
+    op.wait(' 381 ')
+    u = client('hs', A, caps=[])
+    w = client('hw', B, caps=[])
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    try:
+        # behind fake6.test (charybdis), so both take on its IRCd
+        f6.send(':9ZZ SID hopsvc.test 2 9HS :services behind fake6',
+                ':9ZZ SID other6.test 2 9OT :not services')
+        uid, wuid = f6.uid(u.nick), f6.uid(w.nick)
+        time.sleep(1)
+
+        # not listed: ignored like any other server
+        pos = log_size()
+        f6.send(f':9HS ENCAP * SU {uid} mallory',
+                f':9HS ENCAP b.test SVSLOGIN {wuid} * * * mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) is None, 'logged in while unlisted'
+        assert whois_account(w, w.nick) is None, 'logged in on b.test while unlisted'
+        log = log_since(pos)
+        assert 'ignoring SU' in log and 'ignoring SVSLOGIN' in log \
+            and 'hopsvc.test' in log, log[-500:]
+
+        # listed by a mask and REHASHed: accepted, and passed on to b.test
+        a_rehash(op, with_services_servers(original, ['hop*.test']))
+        f6.send(f':9HS ENCAP * SU {uid} alice',
+                f':9HS ENCAP b.test SVSLOGIN {wuid} * * * bob')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'alice', 'SU from listed services'
+        assert whois_account(w, u.nick) == 'alice', 'SU login not on b.test'
+        assert whois_account(w, w.nick) == 'bob', 'SVSLOGIN not forwarded to b.test'
+        f6.send(f':9HS ENCAP a.test SVSLOGIN {uid} * * * carol')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'SVSLOGIN for a.test'
+
+        # servers that aren't listed still can't
+        pos = log_size()
+        f6.send(f':9OT ENCAP * SU {uid} mallory',
+                f':9ZZ ENCAP * SU {uid} mallory')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'SU from an unlisted server'
+        log = log_since(pos)
+        assert log.count('ignoring SU') == 2 and 'other6.test' in log \
+            and 'fake6.test' in log, log[-500:]
+
+        # taken out of the list again: ignored after the REHASH
+        a_rehash(op, original)
+        pos = log_size()
+        f6.send(f':9HS ENCAP * SU {uid}')
+        time.sleep(1)
+        assert whois_account(u, u.nick) == 'carol', 'logged out after unlisting'
+        assert 'ignoring SU' in log_since(pos), 'not ignored after unlisting'
+    finally:
+        f6.close()
+        a_rehash(op, original)
+
 @test
 def topics_are_bursted():
     a = client('tb', A, caps=[])
@@ -1398,6 +1744,30 @@ def channel_names_with_bad_characters_rejected():
         assert not made, f'created for {c.nick}: {made}'
         assert find(lines, lambda l: f' {ok} ' in l), \
             f'{ok!r} not listed for {c.nick}: {lines}'
+
+@test
+def refused_join_leaves_no_empty_channel():
+    # a user in max_channel (100) channels who joins one that doesn't exist
+    # gets ERR_TOOMANYCHANNELS. the channel was created anyway and left empty:
+    # it showed in LIST, and the next user to join it didn't get the channel
+    # automodes (+q and +o).
+    full = client('jf', A, caps=[])
+    other = client('jo', A, caps=[])
+    n = next(_n)
+    names = [f'#jf{n}x{i}' for i in range(100)]
+    for i in range(0, 100, 20):
+        full.send('JOIN ' + ','.join(names[i:i + 20]))
+    full.wait(f' 366 {full.nick} {names[-1]} ', t=15)
+    ch = f'#jf{n}new'
+    full.send(f'JOIN {ch}')
+    la = drain(full)[0]
+    assert find(la, lambda l: cmd_of(l) == '405' and f' {ch} :' in l), \
+        f'no ERR_TOOMANYCHANNELS: {la}'
+    assert not listed(other, ch), f'{ch} exists after the refused join'
+    other.send(f'JOIN {ch}')
+    other.wait(' 366 ')
+    members = chan_state(other, ch)[2]
+    assert members == [f'~{other.nick}'], f'{ch} members: {members}'
 
 @test
 def invite_with_space_in_channel_name_rejected():
@@ -2161,6 +2531,25 @@ def can_join(c, ch):
                 return False
     raise Exception(f'{c.nick}: no JOIN or 474 for {ch}; '
                     f'log tail: {c.log[-10:]}')
+
+# --- channel key (+k) ---
+
+@test
+def channel_key_refuses_wrong_key():
+    op = client('ko', A)
+    u = client('ku', A)
+    ch = f'#key{next(_n)}'
+    join(ch, op)
+    op.send(f'MODE {ch} +k sesame')
+    op.wait(f'MODE {ch} +k ')
+    for key in ('', ' wrong'):
+        u.send(f'JOIN {ch}{key}')
+        l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475', '481'))
+        assert l and cmd_of(l) == '475', \
+            f'JOIN {ch}{key}: want ERR_BADCHANNELKEY (475), got {l}'
+    u.send(f'JOIN {ch} sesame')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475'))
+    assert l and cmd_of(l) == 'JOIN', f'right key refused: {l}'
 
 # --- wildcard masks ---
 
@@ -2959,6 +3348,10 @@ class FakeHook(http.server.BaseHTTPRequestHandler):
         if s.path != '/register' or not good:
             return s.answer(401, {'ok': False, 'code': 'TEMPORARILY_UNAVAILABLE'})
         act = info.get('account', '')
+        if info.get('action') == 'delete':
+            if act.startswith('keep'):
+                return s.answer(200, {'ok': False, 'message': 'That one stays'})
+            return s.answer(200, {'ok': True})
         if act.startswith('taken'):
             return s.answer(200, {'ok': False, 'code': 'ACCOUNT_EXISTS',
                                   'message': 'That name is taken in the directory'})
@@ -3292,6 +3685,248 @@ def account_registration_follows_rehash():
         rehash(original)
     assert 'email-required' not in cap_ls(C_PORT), 'the original configuration is not back'
 
+# --- account administration ---
+#
+# e.test is linked to c.test, so c.test's accounts are logged in to from both.
+# opers use ACCOUNTS on c.test, or NickServ from anywhere.
+
+E_PORT = int(os.environ.get('JUNO_TEST_E') or 0)
+
+def need_e():
+    need_c()
+    if not E_PORT:
+        raise Skip('no e.test')
+
+def c_log_size():
+    with open(C_LOG, 'rb') as f:
+        return len(f.read())
+
+def c_log_since(pos):
+    with open(C_LOG, 'rb') as f:
+        return f.read()[pos:].decode('utf-8', 'replace')
+
+# a client on c.test which registers a new account, and is logged in to it
+def c_new_account(base, email='*', password='hunter2hunter2'):
+    c = client(base, C_PORT, caps=['draft/account-registration'])
+    act = nick(base)
+    c.send(f'REGISTER {act} {email} {password}')
+    c.wait(' 900 ', t=8)
+    return c, act
+
+# a client on port which logs in to an account after connecting
+def logged_in(base, port, act, password='hunter2hunter2'):
+    c = client(base, port, caps=['sasl'])
+    assert 'sasl' in c.acked, f'no SASL on {port}'
+    c.send('AUTHENTICATE PLAIN')
+    c.wait('AUTHENTICATE +')
+    c.send('AUTHENTICATE ' + b64(f'\0{act}\0{password}'))
+    c.wait(' 903 ')
+    return c
+
+# the notices c got for a command, without formatting, up to one with until
+def said(c, line, until, t=8):
+    mark = len(c.log)
+    c.send(line)
+    wait_for(c, lambda l: cmd_of(l) == 'NOTICE' and until in l, t)
+    return [params_of(l)[-1].replace('\x02', '').replace('*** Accounts: ', '')
+            for l in c.log[mark:] if cmd_of(l) == 'NOTICE']
+
+# whether c sees n logged in to an account in WHOIS
+def whois_account(c, n):
+    mark = len(c.log)
+    c.send(f'WHOIS {n}')
+    c.wait(' 318 ')
+    return bool(find(c.log[mark:], lambda l: cmd_of(l) == '330'))
+
+@test
+def account_admin_needs_the_flag():
+    need_e()
+    c = client('an', C_PORT)
+    for sub in ('LIST', 'SHOW alice', 'DELETE alice'):
+        c.send(f'ACCOUNTS {sub}')
+        l = wait_for(c, lambda l: ' 481 ' in l or 'Accounts:' in l)
+        assert l and ' 481 ' in l, f'ACCOUNTS {sub} without the flag: {l}'
+    e = client('an', E_PORT)
+    for x in (c, e):
+        for cmd in ('LIST', 'INFO alice', 'DROP alice'):
+            ls = said(x, f'PRIVMSG NickServ :{cmd}', 'oper flag')
+            assert find(ls, lambda l: 'need the accounts oper flag' in l), \
+                f'NickServ {cmd} without the flag: {ls}'
+    assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'alice is gone'
+
+@test
+def account_admin_list_and_show():
+    need_e()
+    c, act = c_new_account('ls', email='someone@example.org')
+    fp = hashlib.sha256(act.encode()).hexdigest()
+    c.send(f'CERTFP ADD {fp}')
+    c.wait(fp)
+    pos = c_log_size()
+    o = oper('al', C_PORT)
+
+    ls = said(o, f'ACCOUNTS LIST {act}', 'matching')
+    assert f'{act}: password, 1 certificate; logged in from 1 client' in ls, ls
+    assert f'1 account matching {act}' in ls, ls
+    ls = said(o, 'ACCOUNTS LIST nobody-*', 'matching')
+    assert '0 accounts matching nobody-*' in ls, ls
+
+    ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
+    assert find(ls, lambda l: l.startswith('Registered: ') and
+                l.endswith(' from 127.0.0.1')), ls
+    for want in ('Email: someone@example.org', 'Certificates: 1',
+                 f'Logged in: 1 client: {c.nick} (c.test)',
+                 'Oper blocks: none', "Directory: doesn't have it"):
+        assert want in ls, f'{want!r} not in {ls}'
+    assert find(ls, lambda l: l.startswith(f'Certificate: {fp}, added ')), ls
+
+    ls = said(o, 'ACCOUNTS SHOW carol', 'End of account')
+    for want in ('Local password: none', 'Oper blocks: byaccount',
+                 'Directory: has it'):
+        assert want in ls, f'{want!r} not in {ls}'
+
+    # NickServ, from the other server
+    e = oper('al', E_PORT)
+    ls = said(e, f'PRIVMSG NickServ :INFO {act}', 'End of account')
+    assert 'Email: someone@example.org' in ls, ls
+    ls = said(e, f'PRIVMSG NickServ :LIST {act}', 'matching')
+    assert f'1 account matching {act}' in ls, ls
+
+    log = c_log_since(pos)
+    assert f'{o.nick} ' in log and f'listed accounts matching {act}' in log, log[-800:]
+    assert f'looked up account {act}' in log and f'{e.nick} ' in log, log[-800:]
+
+@test
+def account_delete_logs_out_everywhere():
+    need_e()
+    c, act = c_new_account('dl')
+    e = logged_in('dl', E_PORT, act)
+    w = client('dw', E_PORT)
+    assert whois_account(w, e.nick), 'not logged in on e.test'
+    o = oper('dl', C_PORT)
+    pos = c_log_size()
+
+    ls = said(o, f'ACCOUNTS DELETE {act}', 'logged out')
+    assert f'Account {act} deleted; 2 clients logged out' in ls, ls
+    c.wait(' 901 ')
+    e.wait(' 901 ')
+    assert not whois_account(w, e.nick), 'still logged in on e.test'
+    assert not whois_account(w, c.nick), 'still logged in on c.test'
+    assert not plain_ok(C_PORT, act, 'hunter2hunter2'), 'the password still works'
+    assert f'deleted account {act} (2 logged out)' in c_log_since(pos)
+
+    # the name is held back, and what's left says when it went
+    _, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'BAD_ACCOUNT_NAME'), f'registered again at once: {ls}'
+    ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
+    assert 'Local password: none' in ls and 'Logged in: no' in ls, ls
+    assert find(ls, lambda l: l.startswith('Deleted: ') and o.nick in l), ls
+    ls = said(o, f'ACCOUNTS DELETE {act}', 'known here')
+    assert f'No account {act} is known here' in ls, ls
+
+@test
+def account_delete_deopers():
+    # carol is in the directory, and both servers oper her by account.
+    need_e()
+    s, me, ls = c_register_as('carol', 'app-password-3')
+    assert numerics(ls, '381'), f'not opered on c.test: {ls}'
+    e = logged_in('do', E_PORT, 'carol', 'app-password-3')
+    assert find(e.log + e.read(1), lambda l: ' 381 ' in l), \
+        f'not opered on e.test: {e.log[-5:]}'
+
+    o = oper('do', E_PORT)
+    ls = said(o, 'PRIVMSG NickServ :DROP carol', 'left in the directory')
+    assert 'carol was left in the directory: there is no registration hook ' \
+        'to remove it with, so it can still log in there' in ls, ls
+    ls = raw_read(s, 2)
+    assert numerics(ls, '901'), f'not logged out on c.test: {ls}'
+    assert find(ls, lambda l: cmd_of(l) == 'MODE' and params_of(l) == [me, '-o']), \
+        f'not deopered on c.test: {ls}'
+    e.wait(' 901 ')
+    assert find(e.log + e.read(1), umode(e, '-o')), f'not deopered on e.test: {e.log[-5:]}'
+    w = client('dw', C_PORT)
+    assert not whois_oper(w, me) and not whois_oper(w, e.nick)
+
+    # still in the directory, so she can log in again
+    s, me, ls = c_register_as('carol', 'app-password-3')
+    assert numerics(ls, '381'), f'not opered after logging in again: {ls}'
+
+@test
+def account_delete_while_split():
+    need_e()
+    c, act = c_new_account('sp')
+    e = logged_in('sp', E_PORT, act)
+    o = oper('sp', C_PORT)
+
+    # split from e.test's side, so it doesn't link again until it's told to
+    eo = oper('sp', E_PORT)
+    eo.send('SQUIT c.test :split for a test')
+    end = time.time() + 10
+    while time.time() < end and linked(C_PORT, 'e.test', nick('lw')):
+        time.sleep(0.5)
+    assert not linked(C_PORT, 'e.test', nick('lw')), 'e.test did not split'
+    pos = c_log_size()
+    try:
+        ls = said(o, f'ACCOUNTS DELETE {act}', 'logged out')
+        assert f'Account {act} deleted; 1 client logged out' in ls, ls
+        c.wait(' 901 ')
+        assert whois_account(eo, e.nick), 'logged out on e.test while split'
+    finally:
+        eo.send('CONNECT c.test')
+
+    # once it's back, its client is logged out
+    e.wait(' 901 ', t=20)
+    assert f'out of deleted account {act}' in c_log_since(pos)
+    w = client('dw', C_PORT)
+    assert not whois_account(w, e.nick)
+
+@test
+def account_owner_drop():
+    need_c()
+    c, act = c_new_account('od')
+    pos = c_log_size()
+    ls = said(c, f'PRIVMSG NickServ :DROP {act} wrong-password', 'Wrong password')
+    assert 'Wrong password' in ls, ls
+    assert plain_ok(C_PORT, act, 'hunter2hunter2'), 'deleted with a wrong password'
+    ls = said(c, 'PRIVMSG NickServ :DROP alice app-password-1', 'logged in to')
+    assert 'You can only delete the account you are logged in to' in ls, ls
+    assert plain_ok(C_PORT, 'alice', 'app-password-1'), 'alice is gone'
+
+    c.send(f'PRIVMSG NickServ :DROP {act} hunter2hunter2')
+    c.wait(' 901 ', t=8)
+    assert not plain_ok(C_PORT, act, 'hunter2hunter2'), 'the password still works'
+    log = c_log_since(pos)
+    assert f'gave the wrong password to delete account {act}' in log, log[-800:]
+    assert f'deleted account {act} (1 logged out)' in log, log[-800:]
+    assert 'wrong-password' not in log and 'hunter2hunter2' not in log, \
+        'a password is in the log'
+
+@test
+def account_delete_asks_the_hook():
+    # c.test with the fake registration hook: deleting asks it to remove the
+    # account from the directory, and says so when it won't.
+    need_c()
+    if not HOOK_PORT:
+        raise Skip('no fake registration hook')
+    with open(c_conf()) as f:
+        original = f.read()
+    hooked = original.replace('[ accounts ]', '[ accounts ]\n'
+        f"    register_url    = 'http://127.0.0.1:{HOOK_PORT}/register'\n"
+        "    register_secret = 'hook-secret'")
+    o = oper('dh', C_PORT)
+    try:
+        c_rehash(o.sock, hooked)
+        _, act = c_new_account('gone')
+        _, kept = c_new_account('keep')
+        ls = said(o, f'ACCOUNTS DELETE {act}', 'directory')
+        assert f'{act} was removed from the directory' in ls, ls
+        info, good = HOOK_CALLS[-1]
+        assert good and info == {'action': 'delete', 'account': act,
+                                 'server': 'c.test'}, HOOK_CALLS[-1]
+        ls = said(o, f'ACCOUNTS DELETE {kept}', 'directory')
+        assert f'{kept} was left in the directory: That one stays' in ls, ls
+    finally:
+        c_rehash(o.sock, original)
+
 @test
 def reload_by_hup_signal():
     if not LOG:
@@ -3429,14 +4064,7 @@ def reload_keeps_accounts():
     s, me, ls = c_register_as('alice', 'app-password-1')
 
 # --- CONFSET keeps the configuration file in sync ---
-
-# a.test's ircd.conf, beside its log
-A_CONF = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(LOG))),
-                      'etc', 'ircd.conf') if LOG else ''
-
-def a_conf():
-    with open(A_CONF) as f:
-        return f.read()
+# (A_CONF and a_conf() are defined above, with the #352 tests)
 
 # the lines of a file that aren't blank, without trailing whitespace
 def conf_lines(text):
