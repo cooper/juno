@@ -43,6 +43,9 @@ sub init {
     $me->on(supported => sub {
         my ($me, $event, $supported, $yes, $user) = @_;
 
+        # the class isn't known before registration
+        return if !$user;
+
         # if it is 0 or undef, this is unlimited
         # overridden by connection class
         $supported->{MONITOR} = $user->conn->class_max('monitor') || $yes;
