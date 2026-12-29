@@ -36,7 +36,7 @@ my $fire = $connection->prepare(@events)->fire('safe');
     key           = [ mode_key,    'k' ]    # keyword for entry
 ```
 
-* __Modularity__: By responding to events, [modules](doc/modules.md) add new
+* __Modularity__: By responding to events, [modules](modules.md) add new
   features and functionality. Without them, juno is made up of
   [under thirty lines](https://github.com/cooper/juno/blob/master/bin/ircd) of
   code. Modules work together to create a single functioning body whose parts can
@@ -62,7 +62,7 @@ Ban::TS6 10.6
   restarting it. With the help of the
   [Evented::API::Engine](https://github.com/cooper/evented-api-engine) and with
   modularity as a central principle, juno aims to do exactly that. With just
-  [one command](doc/modules.md#reload), you can jump up one or one hundred
+  [one command](modules.md#reload), you can jump up one or one hundred
   versions, all without your users disconnecting.
 
 ```
@@ -71,11 +71,11 @@ Ban::TS6 10.6
 ```
 
 * __Configurability__: Very few values are hard coded. Many have defaults, but
-  nearly everything is [configurable](doc/config.md). In spite of that, the
+  nearly everything is [configurable](config.md). In spite of that, the
   included working configuration is minimal and easy-to-follow. This is made
   possible by
   [Evented::Configuration](https://metacpan.org/pod/Evented::Configuration).
-  [Real-time modification](doc/modules.md#configurationset) of the configuration
+  [Real-time modification](modules.md#configurationset) of the configuration
   is also feasible, thanks to
   [Evented::Database](https://github.com/cooper/evented-database).
 

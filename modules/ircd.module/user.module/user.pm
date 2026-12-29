@@ -1069,12 +1069,15 @@ sub send_to_channels {
     );
 }
 
-# tags describing this user for messages from it (account-tag, bot-mode)
+# tags describing this user for messages from it (account-tag, bot-mode,
+# oper-tag)
 sub message_tags {
     my $user = shift;
     my %tags;
     $tags{account} = $user->{account}{name} if $user->{account};
     $tags{bot} = $message::TRUE if $user->is_mode('bot');
+    my $oper = message::oper_tag($user);
+    $tags{'draft/oper'} = $oper if defined $oper;
     return %tags;
 }
 
@@ -1166,6 +1169,9 @@ sub sendnote { &_check_local or return; shift->conn->sendnote(@_) }
 sub sendwarn { &_check_local or return; shift->conn->sendwarn(@_) }
 sub sendfail { &_check_local or return; shift->conn->sendfail(@_) }
 sub sendstd_cap { &_check_local or return; shift->conn->sendstd_cap(@_) }
+
+# RPL_ISUPPORT, in a draft/isupport batch if the user has the caps for it.
+sub send_isupport { &_check_local or return; shift->conn->send_isupport }
 
 # labeled-response: see connection::label_async().
 sub label_async { my $conn = shift->conn or return; $conn->label_async }
@@ -1333,7 +1339,7 @@ sub _new_connection {
         $pool->user_mode_string,
         $pool->channel_mode_string
     );
-    $user->numeric('RPL_ISUPPORT');
+    $user->send_isupport;
     $user->numeric(RPL_YOURID => $user->{uid})
         if conf('users', 'notify_uid');
 

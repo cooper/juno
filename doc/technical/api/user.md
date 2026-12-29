@@ -599,7 +599,7 @@ Returns the new nick TS if the nick was changed successfully. This can fail if
 it is invalid or already taken. Note that true is returned if the new nick is
 the same as it was already.
 
-### $user->do_nick($new_nick, $new_nick_ts)
+### $user->do_nick_local($new_nick, $new_nick_ts)
 
 Local version.
 
@@ -730,8 +730,9 @@ Changes user's real name and tells local users in common channels who have the
 ### $user->message_tags
 
 Returns the message tags describing user, as a list of key/value pairs:
-`account` if the user is logged in and `bot` if the user has the bot user
-mode.
+`account` if the user is logged in, `bot` if the user has the bot user
+mode, and `draft/oper` if the user is an IRC operator (see
+[`message::oper_tag()`](message.md#messageoper_taguser)).
 
 ## Local-only methods
 
