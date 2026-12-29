@@ -2554,6 +2554,31 @@ def channel_key_refuses_wrong_key():
     l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475'))
     assert l and cmd_of(l) == 'JOIN', f'right key refused: {l}'
 
+@test
+def channel_keys_match_channels_in_order():
+    # JOIN #a,#b,#c keyA,keyB: each key goes with the channel in the same
+    # position, and a channel past the end of the key list gets no key.
+    op = client('kmo', A)
+    u = client('kmu', A)
+    a, b, c = (f'#keys{next(_n)}' for _ in range(3))
+    join(a, op)
+    join(b, op)
+    join(c, op)
+    op.send(f'MODE {a} +k alpha')
+    op.wait(f'MODE {a} +k ')
+    op.send(f'MODE {b} +k beta')
+    op.wait(f'MODE {b} +k ')
+    u.send(f'JOIN {a},{b},{c} alpha,beta')
+    got = {}
+    end = time.time() + 5
+    while len(got) < 3 and time.time() < end:
+        for l in u.read(0.3):
+            if cmd_of(l) in ('JOIN', '475'):
+                p = params_of(l)
+                got[p[0] if cmd_of(l) == 'JOIN' else p[1]] = cmd_of(l)
+    assert got == {a: 'JOIN', b: 'JOIN', c: 'JOIN'}, \
+        f'want all three joined, got {got}'
+
 # --- invite only (+i) ---
 
 @test
@@ -4698,6 +4723,20 @@ def redact_unknown_msgid_and_target():
     # without the capability, there's no such command
     x.send(f'REDACT {ch} {msgid}')
     assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
+
+# RFC 2812 3.6.8: each reply is <nick>['*']'='<'+'|'-'><user>@<host>,
+# with no nick! before the user@host
+@test
+def userhost_reply_format():
+    c, t = client('uh'), client('ut')
+    t.send('AWAY :gone')
+    t.wait(' 306 ')
+    c.send(f'WHOIS {t.nick}')
+    w = params_of(c.wait(' 311 '))
+    c.send(f'USERHOST {c.nick} {t.nick} nobody{next(_n)}')
+    l = c.wait(' 302 ')
+    got = params_of(l)[-1].split()
+    assert got == [f'{c.nick}=+{w[2]}@{w[3]}', f'{t.nick}=-{w[2]}@{w[3]}'], l
 
 print()
 fails = [r for r in results if not r[1]]
