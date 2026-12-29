@@ -41,8 +41,10 @@ sub init {
         [ CAP       => \&rcmd_cap,      1,      1       ],
         [ NICK      => \&rcmd_nick,     1,              ],
         [ USER      => \&rcmd_user,     4,      1       ],
+        [ AWAY      => \&rcmd_away,     undef,          ],
         [ QUIT      => \&rcmd_quit,     undef,          ],
         [ ERROR     => \&rcmd_error,    1,      1       ],
+        [ ISUPPORT  => \&rcmd_isupport, undef,          ],
     );
 
     return 1;
@@ -103,8 +105,10 @@ sub cap_ls {
 
     # add values when present
     if ($version >= 302) {
+        my $cap_value = M::Base::Capabilities->can('cap_value');
         @flags = map {
             my $value = $pool->has_cap($_)->{value};
+            $value = $cap_value->($conn, $_, $value) if $cap_value;
             length $value ? "$_=$value" : $_;
         } @flags;
     }
@@ -229,6 +233,45 @@ sub rcmd_user {
     $conn->{real}  = cut_to_limit('realname', $args[3]);
     $conn->fire(reg_user => @args[0,3]);
     $conn->reg_continue('id2');
+}
+
+# AWAY before registration, with IRCv3 draft/pre-away. the reason is kept on
+# the connection, so the user made from it at registration starts out away.
+sub rcmd_away {
+    my ($conn, $event, $reason) = @_;
+
+    # without the capability, AWAY is unknown until registration.
+    if (!$conn->has_cap('draft/pre-away')) {
+        $conn->numeric(ERR_UNKNOWNCOMMAND => 'AWAY');
+        return;
+    }
+
+    # setting
+    if (length $reason) {
+        $conn->{away} = cut_to_limit('away', $reason);
+        $conn->numeric('RPL_NOWAWAY');
+        return;
+    }
+
+    # unsetting
+    $conn->numeric('RPL_UNAWAY') if defined delete $conn->{away};
+}
+
+################
+### ISUPPORT ###
+################
+
+# ISUPPORT before registration is only accepted with draft/extended-isupport.
+# the tokens which depend on the connection class aren't sent until
+# registration, when the whole list is sent again.
+# https://ircv3.net/specs/extensions/extended-isupport
+sub rcmd_isupport {
+    my ($conn, $event) = @_;
+    if (!$conn->has_cap('draft/extended-isupport')) {
+        $conn->numeric(ERR_UNKNOWNCOMMAND => 'ISUPPORT');
+        return;
+    }
+    $conn->send_isupport;
 }
 
 ###########################

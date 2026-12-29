@@ -845,6 +845,10 @@ sub attempt_join {
                 $user->numeric(@error_reply);
             }
 
+            # if the channel was created for this join, don't leave it
+            # behind empty.
+            $channel->destroy_maybe if $new;
+
             # can_join was stopped; don't continue.
             return;
         }
@@ -1177,8 +1181,8 @@ sub do_privmsgnotice {
         ($opts{echo} || $source_user->has_cap('echo-message')) &&
         (!$is_tagmsg || $source_user->has_cap('message-tags'));
 
-    # fire privmsg or notice event.
-    $channel->fire($lc_cmd => $source, $message);
+    # fire privmsg, notice, or tagmsg event.
+    $channel->fire($lc_cmd => $source, $message, $tags);
 
     return 1;
 }
@@ -1236,9 +1240,10 @@ sub do_join_local {
     );
 
     # tell the users who care whether this person is away.
+    my $away = $user->{away};
     $channel->sendfrom_all_cap(
         $user,
-        "AWAY :$$user{away}",   # IRCv3.1
+        sub { 'AWAY :'.user::away_reason_for($away, shift) },   # IRCv3.1
         undef,                  # no alternative
         'away-notify',
         ignore => $user         # don't send to the user himself

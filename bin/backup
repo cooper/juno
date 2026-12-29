@@ -1,0 +1,84 @@
+#!/usr/bin/env perl
+# Copyright (c) 2026, Mitchell Cooper
+#
+# writes a consistent copy of juno's database (db/conf.db), safe to run while
+# the server is running. the copy is taken inside one read transaction, so it
+# is the database as it was at one moment, and it is checked before it's kept.
+# see "Backing up and restoring" in the README for putting it back.
+#
+# usage: bin/backup RUN_DIR FILE
+
+use warnings;
+use strict;
+use 5.010;
+use DBI;
+use DBD::SQLite::Constants qw(SQLITE_OPEN_READONLY);
+
+my ($dir, $file) = @ARGV;
+die "usage: $0 RUN_DIR FILE\n" if @ARGV != 2;
+
+my $source = "$dir/db/conf.db";
+die "There is no database at $source\n" if !-f $source;
+die "$file already exists\n" if -e $file;
+
+# written beside the copy, and only linked to its name once it checks out
+my $tmp = "$file.tmp.$$";
+die "$tmp already exists\n" if -e $tmp;
+my $fail = sub { unlink $tmp; my $e = shift; chomp $e; die "$e\n" };
+
+# it has password hashes and email addresses in it, so only we can read it
+umask 077;
+
+# read-only, so a missing or misplaced database is never created. while the
+# server is writing, this waits for it (the default busy timeout). the
+# transaction only reads, so it mustn't be the default BEGIN IMMEDIATE
+my $db = DBI->connect("dbi:SQLite:dbname=$source", '', '', {
+    RaiseError        => 1,
+    PrintError        => 0,
+    sqlite_open_flags => SQLITE_OPEN_READONLY,
+    sqlite_use_immediate_transaction => 0
+}) or die "Can't open $source: $DBI::errstr\n";
+
+# hold a read transaction for the whole copy, so nothing is written in
+# between. counting the rows of each table takes the read lock
+$db->begin_work;
+my $tables = $db->selectcol_arrayref(
+    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+);
+my %rows = map {
+    my $q = $db->quote_identifier($_);
+    $_ => $db->selectrow_array("SELECT COUNT(*) FROM $q")
+} @$tables;
+
+my $ok = eval { $db->sqlite_backup_to_file($tmp) or die $db->errstr; 1 };
+my $err = $@;
+$db->rollback;
+$fail->("Can't copy $source to $tmp: $err") if !$ok;
+$db->disconnect;
+
+# the copy must be intact and have the same rows
+eval {
+    my $copy = DBI->connect("dbi:SQLite:dbname=$tmp", '', '', {
+        RaiseError        => 1,
+        PrintError        => 0,
+        sqlite_open_flags => SQLITE_OPEN_READONLY
+    });
+    my ($check) = $copy->selectrow_array('PRAGMA integrity_check');
+    die "integrity check: $check\n" if $check ne 'ok';
+    foreach my $table (@$tables) {
+        my $q = $copy->quote_identifier($table);
+        my ($n) = $copy->selectrow_array("SELECT COUNT(*) FROM $q");
+        die "table $table has $n rows instead of $rows{$table}\n"
+            if $n != $rows{$table};
+    }
+    $copy->disconnect;
+    1;
+} or $fail->("The copy in $tmp is bad: $@");
+
+# link, unlike rename, won't replace a file that appeared in the meantime
+link $tmp, $file or $fail->("Can't write $file: $!");
+unlink $tmp;
+
+my $total = 0;
+$total += $_ for values %rows;
+say "Backed up $source to $file ($total rows in ".@$tables.' tables)';

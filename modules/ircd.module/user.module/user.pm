@@ -346,6 +346,18 @@ sub unset_away {
     delete $user->{away};
 }
 
+# user::away_reason_for($reason, $to)
+#
+# an away reason as it is shown to the user $to. 'AWAY *' means not present
+# for no particular reason (IRCv3 draft/pre-away); users without that
+# capability, including remote ones, see something readable instead.
+#
+sub away_reason_for {
+    my ($reason, $to) = @_;
+    return $reason if $reason ne '*' || $to->has_cap('draft/pre-away');
+    return 'Not present';
+}
+
 # handle a user quit.
 # this does not close a connection; use $user->conn->done() for that.
 sub quit {
@@ -695,7 +707,8 @@ sub do_away_local {
         $user->numeric('RPL_NOWAWAY') if $user->is_local;
 
         # let people with away-notify know he's away.
-        $user->send_to_channels("AWAY :$reason",
+        $user->send_to_channels(
+            sub { 'AWAY :'.away_reason_for($reason, shift) },
             cap     => 'away-notify',
             no_self => 1,
             monitor => 1
@@ -998,8 +1011,8 @@ sub do_privmsgnotice {
         $source_user->has_cap('echo-message') &&
         (!$is_tagmsg || $source_user->has_cap('message-tags'));
 
-    # fire privmsg or notice event.
-    $user->fire($lc_cmd => $source, $message);
+    # fire privmsg, notice, or tagmsg event.
+    $user->fire($lc_cmd => $source, $message, $tags);
 
     return 1;
 }
@@ -1069,12 +1082,15 @@ sub send_to_channels {
     );
 }
 
-# tags describing this user for messages from it (account-tag, bot-mode)
+# tags describing this user for messages from it (account-tag, bot-mode,
+# oper-tag)
 sub message_tags {
     my $user = shift;
     my %tags;
     $tags{account} = $user->{account}{name} if $user->{account};
     $tags{bot} = $message::TRUE if $user->is_mode('bot');
+    my $oper = message::oper_tag($user);
+    $tags{'draft/oper'} = $oper if defined $oper;
     return %tags;
 }
 
@@ -1167,6 +1183,9 @@ sub sendwarn { &_check_local or return; shift->conn->sendwarn(@_) }
 sub sendfail { &_check_local or return; shift->conn->sendfail(@_) }
 sub sendstd_cap { &_check_local or return; shift->conn->sendstd_cap(@_) }
 
+# RPL_ISUPPORT, in a draft/isupport batch if the user has the caps for it.
+sub send_isupport { &_check_local or return; shift->conn->send_isupport }
+
 # labeled-response: see connection::label_async().
 sub label_async { my $conn = shift->conn or return; $conn->label_async }
 
@@ -1200,7 +1219,8 @@ sub sendfrom_to_many {
 #       $from may be a source string or a user or server object. messages from
 #       a user carry the tags describing that user (see ->message_tags()).
 #
-#       $message may be a message object or data
+#       $message may be a message object or data, or a code reference that
+#       returns one of those for the user it is passed
 #
 #       ignore          skip a specific user that may be in @users
 #       no_self         skip the source user if he's in @users
@@ -1262,6 +1282,10 @@ sub sendfrom_to_many_with_opts {
             last CAP;
         }
 
+        # the message may depend on the user.
+        $this_message = $this_message->($user)
+            if ref $this_message eq 'CODE';
+
         # Safe point - we will send $this_message to the user
         $this_message = $prepare->($this_message);
         blessed $this_message ?
@@ -1319,6 +1343,7 @@ sub _new_connection {
 
     # tell other servers
     broadcast(new_user => $user);
+    broadcast(away => $user) if length $user->{away}; # draft/pre-away
     $user->fire('initially_propagated');
     $user->{initially_propagated}++;
 
@@ -1333,7 +1358,7 @@ sub _new_connection {
         $pool->user_mode_string,
         $pool->channel_mode_string
     );
-    $user->numeric('RPL_ISUPPORT');
+    $user->send_isupport;
     $user->numeric(RPL_YOURID => $user->{uid})
         if conf('users', 'notify_uid');
 

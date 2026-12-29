@@ -1,0 +1,17 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "bases" : [
+         "UserCommands",
+         "Capabilities",
+         "UserNumerics"
+      ]
+   },
+   "description" : "IRCv3 message redaction",
+   "name" : "Redact",
+   "package" : "M::Redact",
+   "version" : "1.0"
+}

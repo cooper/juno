@@ -69,6 +69,10 @@ our %user_commands = (
         desc   => 'view server version information',
         params => 'server_mask(semiopt)'
     },
+    ISUPPORT => {
+        code   => \&isupport,
+        desc   => 'view the features supported by the server'
+    },
     LINKS => {
         code   => \&links,
         desc   => 'display server links',
@@ -204,6 +208,7 @@ sub init {
     # capabilities that idk where else to put! :^)
     $mod->register_capability('message-tags');
     $mod->register_capability('away-notify');
+    $mod->register_capability('draft/pre-away');
     $mod->register_capability('chghost');
     $mod->register_capability('account-notify');
     $mod->register_capability('extended-join');
@@ -215,6 +220,8 @@ sub init {
     $mod->register_capability('standard-replies');
     $mod->register_capability('server-time');
     $mod->register_capability('labeled-response');
+    $mod->register_capability('draft/oper-tag');
+    $mod->register_capability('draft/extended-isupport');
 
     return 1;
 }
@@ -1543,7 +1550,15 @@ sub version {
         $::VERSION,                 # version at start
         $ircd::VERSION              # current version
     );
-    $user->numeric('RPL_ISUPPORT') if $user->is_local;
+    $user->send_isupport if $user->is_local;
+}
+
+# view RPL_ISUPPORT. before registration, this is handled by
+# Core::RegistrationCommands.
+# https://ircv3.net/specs/extensions/extended-isupport
+sub isupport {
+    my $user = shift;
+    $user->send_isupport;
 }
 
 # disconnect an uplink
