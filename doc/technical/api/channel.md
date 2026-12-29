@@ -805,6 +805,9 @@ without the `echo-message` capability
 Every copy of the message has the same tags, including the copy a source user
 with `echo-message` gets back.
 
+Once sent, the channel fires `privmsg`, `notice`, or `tagmsg` with
+`($source, $message, $tags)`, where `$tags` is that hashref of tags.
+
 ### $channel->do_privmsgnotice_local
 
 Local version.

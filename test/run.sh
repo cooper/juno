@@ -111,6 +111,7 @@ setup() {
     Ban::Resv
     Monitor
     Setname
+    Redact
     Utf8Only
     Modules
     Cloak
@@ -127,6 +128,8 @@ setup() {
     saslserv = 'SaslServ'
     saslserv_plain_tls_only = off       # most tests speak plaintext,
     saslserv_ip_failures    = 1000      # and all of them from 127.0.0.1
+[ redact ]
+    window = 4
 [ listen: 127.0.0.1 ]
     port = [ $3, $4 ]
     $8

@@ -640,6 +640,10 @@ __%opts__
 A local source user with the `echo-message` capability gets the message back
 as it was delivered, with the same tags.
 
+Once sent, the target user fires `privmsg`, `notice`, or `tagmsg` with
+`($source, $message, $tags)`, where `$tags` is the hashref of the message's
+tags.
+
 ### $user->do_privmsgnotice_local($command, $source, $message, %opts)
 
 Local version.

@@ -998,8 +998,8 @@ sub do_privmsgnotice {
         $source_user->has_cap('echo-message') &&
         (!$is_tagmsg || $source_user->has_cap('message-tags'));
 
-    # fire privmsg or notice event.
-    $user->fire($lc_cmd => $source, $message);
+    # fire privmsg, notice, or tagmsg event.
+    $user->fire($lc_cmd => $source, $message, $tags);
 
     return 1;
 }
