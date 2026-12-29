@@ -547,7 +547,7 @@ sub add_join_callbacks {
 
 # join a channel
 sub _join {
-    my ($user, $event, $given, $channel_key) = @_;
+    my ($user, $event, $given, $keys) = @_;
 
     # JOIN 0 = part all channels.
     if ($given eq '0') {
@@ -555,8 +555,13 @@ sub _join {
         return 1;
     }
 
+    # keys are comma-separated too, matched to the channels in order:
+    # JOIN #a,#b,#c keyA,keyB
+    my @keys = split /,/, $keys // '';
+
     # comma-separated list.
     foreach my $ch_name (split /,/, $given) {
+        my $channel_key = shift @keys;
 
         # make sure it's a valid name.
         if (!utils::validchan($ch_name)) {
@@ -1739,7 +1744,7 @@ sub userhost {
         next unless $usr;
         my $oper = $usr->is_mode('ircop') ? '*' : '';
         my $away = exists $usr->{away}    ? '-' : '+';
-        push @strs, $usr->{nick}."$oper=$away".$usr->full;
+        push @strs, "$$usr{nick}$oper=$away$$usr{ident}\@$$usr{cloak}";
     }
 
     $user->numeric(RPL_USERHOST => join ' ', @strs);
