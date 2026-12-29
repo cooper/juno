@@ -51,6 +51,7 @@ Module                                              | Provides
 [ReadMarker](#readmarker)                           | IRCv3 read markers (`MARKREAD`)
 [Reload](#reload)                                   | Reload the entire server code from IRC (`RELOAD`)
 [Setname](#setname)                                 | IRCv3 SETNAME extension (`SETNAME`)
+[Redact](#redact)                                   | IRCv3 message redaction, draft (`REDACT`)
 [DNSBL](#dnsbl)                                     | Built-in DNS blacklist checking
 [LOLCAT](#lolcat)                                   | SPEEK LIEK A LOLCATZ (`LOLCAT`)
 [Utf8Only](#utf8only)                               | Enforces UTF-8 encoding on the network
@@ -224,6 +225,12 @@ capability, and juno rejects other mechanisms with `RPL_SASLMECHS`. For
 `EXTERNAL`, clients connected with TLS can present a certificate; juno sends its
 SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
 
+`PLAIN` is only offered to clients connected with TLS, unless
+`saslserv_plain_tls_only` is off: other clients don't see it in the `sasl`
+value, and are refused with `RPL_SASLMECHS` if they try it. Failed logins are
+limited per address across connections, with a backoff, and with the Account
+module, per account too. See [`[ services ]`](config.md#services-options).
+
 ## Account
 
 The **Account** module makes juno its own SASL agent, so the network needs no
@@ -238,7 +245,7 @@ Mechanism       | Checked by
 `OAUTHBEARER`   | [RFC 7628](https://www.rfc-editor.org/rfc/rfc7628). The bearer token is checked with the provider's token introspection endpoint ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), so a client that already has a token from the provider logs in without a password.
 `EXTERNAL`      | the TLS client certificate's fingerprint, if the account has added it with `CERTFP`.
 
-`PLAIN` is always offered; the others only if they're configured. They become the value
+`PLAIN` is always offered (over TLS; see above); the others only if they're configured. They become the value
 of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
 each password, which the provider doesn't hand out.
 
@@ -1212,6 +1219,53 @@ Where markers are kept:
 * **Not logged in:** per connection, in memory, until it closes.
 
 Deleting an account deletes its markers.
+
+## Redact
+
+**Redact** provides the IRCv3 message redaction extension, which lets users
+delete messages they've sent, and chanops delete messages in their channels.
+It is a draft, so the capability is `draft/message-redaction`.
+
+**`REDACT`** deletes a `PRIVMSG`, `NOTICE` or `TAGMSG`.
+```
+REDACT <target> <msgid> [:<reason>]
+```
+* __target__ - the channel or nickname the message was sent to.
+* __msgid__ - the `msgid` tag of the message.
+* __reason__ - _optional_, why it was deleted.
+
+Only clients with the capability can use `REDACT`; others get
+`ERR_UNKNOWNCOMMAND`. It is relayed, like the message was, to the channel's
+members or the user it was sent to, and back to the sender, but only to those
+with the capability. Clients without it see no change.
+
+juno keeps no message history, so each server remembers the `msgid`, sender,
+target and time of the messages that pass through it for a while, and only
+those can be redacted:
+
+* Users can redact their own messages within `window` seconds of sending them.
+  After that, they get `FAIL REDACT REDACT_WINDOW_EXPIRED`.
+* Chanops (halfop and up, like for `KICK`) can redact any message in their
+  channel that is still remembered.
+* Anything else is `FAIL REDACT REDACT_FORBIDDEN`. If the user couldn't have
+  seen the message (not in the channel, or not the private message's sender
+  or recipient), or it's too old or not sent to that target, it is
+  `FAIL REDACT UNKNOWN_MSGID` instead, so its existence isn't given away.
+* A target that doesn't exist is `FAIL REDACT INVALID_TARGET`.
+
+```
+[ redact ]
+
+    window = 300    # seconds users can redact their own messages; off = no limit
+    keep   = 3600   # seconds msgids are remembered for REDACT
+```
+
+The user's own server checks the redaction, then sends it to every server over
+JELP. TS6 can't carry it, so users on TS6 servers never see it, and servers
+without this module ignore it.
+
+This extension follows the
+[IRCv3 message-redaction specification](https://ircv3.net/specs/extensions/message-redaction).
 
 ## DNSBL
 

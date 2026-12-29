@@ -208,6 +208,7 @@ sub init {
     # capabilities that idk where else to put! :^)
     $mod->register_capability('message-tags');
     $mod->register_capability('away-notify');
+    $mod->register_capability('draft/pre-away');
     $mod->register_capability('chghost');
     $mod->register_capability('account-notify');
     $mod->register_capability('extended-join');
@@ -219,6 +220,7 @@ sub init {
     $mod->register_capability('standard-replies');
     $mod->register_capability('server-time');
     $mod->register_capability('labeled-response');
+    $mod->register_capability('draft/oper-tag');
     $mod->register_capability('draft/extended-isupport');
 
     return 1;
