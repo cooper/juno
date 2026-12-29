@@ -4704,6 +4704,22 @@ def redact_unknown_msgid_and_target():
     x.send(f'REDACT {ch} {msgid}')
     assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
 
+@test
+def ison_space_separated_trailing():
+    a = client('ia')
+    b = client('ib', B)
+    drain(a, b)
+    missing = nick('nobody')
+
+    # nicks as separate parameters, and space-separated in the trailing one
+    for line in (f'ISON {a.nick} {b.nick} {missing}',
+                 f'ISON :{a.nick} {b.nick} {missing}',
+                 f'ISON {a.nick} :{b.nick}  {missing}'):
+        a.send(line)
+        l = wait_for(a, lambda l: cmd_of(l) == '303')
+        assert l, f'no 303 for {line}'
+        assert sorted(params_of(l)[-1].split()) == sorted([a.nick, b.nick]), l
+
 # RFC 2812 3.6.8: each reply is <nick>['*']'='<'+'|'-'><user>@<host>,
 # with no nick! before the user@host
 @test
