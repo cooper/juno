@@ -1957,7 +1957,7 @@ sub on_nickserv_privmsg {
     # LIST [mask], INFO <account> and DROP <account>, for opers
     my $is_admin = $source->is_mode('ircop') && $source->has_flag('accounts');
     if ($cmd eq 'LIST' || $cmd eq 'INFO' || $cmd eq 'DROP') {
-        my ($arg, $password) = @args;
+        my ($arg, $password) = split ' ', $rest, 2;
         my $say = replier($source, 1);
         my $act_name = $cmd eq 'LIST' ? undef : valid_account($arg);
         return $reply->('That is not a valid account name')
