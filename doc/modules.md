@@ -23,7 +23,7 @@ Module                                              | Provides
 [Channel::Fantasy](#channelfantasy)                 | Channel fantasy commands
 [Channel::Forward](#channelforward)                 | Channel forwarding (+f, +F, +Q)
 [Channel::Invite](#channelinvite)                   | Channel invitations (`INVITE`, +i, +I, +g)
-[Channel::JoinThrottle](#channeljoin)               | Channel join throttle (+j)
+[Channel::JoinThrottle](#channeljointhrottle)       | Channel join throttle (+j)
 [Channel::Key](#channelkey)                         | Channel keyword (+k)
 [Channel::Knock](#channelknock)                     | Channel knocking (`KNOCK`)
 [Channel::LargeList](#channellargelist)             | Channel list mode limit increase (+L)
@@ -252,7 +252,8 @@ account in `UID`/`EUID`), and a remote client's server is told the account with
 `SU` from servers in its `service {}` block, so the juno server running Account
 must be listed there. juno has the same rule for TS6 links: another juno server
 linked to it over TS6 (rather than JELP) only accepts them if that link's
-`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on.
+`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on, or if
+the Account server's name is listed in its `[ services ] servers`.
 
 There should be only one SASL agent on a network: don't load Account on a
 network that also has services providing SASL. Checking credentials happens in

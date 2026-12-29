@@ -25,7 +25,7 @@ our ($api, $mod, $pool);
 
 # user numerics
 our %user_numerics = (
-    ERR_BADCHANNELKEY => [ 481, '%s :Invalid channel key'       ],
+    ERR_BADCHANNELKEY => [ 475, '%s :Invalid channel key'       ],
     ERR_KEYSET        => [ 467, '%s :Channel key already set'   ]
 );
 

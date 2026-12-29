@@ -845,6 +845,10 @@ sub attempt_join {
                 $user->numeric(@error_reply);
             }
 
+            # if the channel was created for this join, don't leave it
+            # behind empty.
+            $channel->destroy_maybe if $new;
+
             # can_join was stopped; don't continue.
             return;
         }
