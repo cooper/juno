@@ -6,7 +6,7 @@
 # @package:         'M::Account'
 # @description:     'built-in account services backed by an identity provider'
 #
-# @depends.bases+   'AddUser', 'UserCommands', 'UserNumerics', 'RegistrationCommands', 'Capabilities'
+# @depends.bases+   'AddUser', 'UserCommands', 'UserNumerics', 'RegistrationCommands', 'Capabilities', 'OperNotices'
 # @depends.modules+ 'SASL'
 #
 # @author.name:     'Mitchell Cooper'
@@ -24,6 +24,10 @@
 # (REGISTER) or NickServ REGISTER. An optional hook (register_url) creates
 # them in an outside directory too.
 #
+# Opers with the accounts flag can list, show and delete accounts (ACCOUNTS,
+# or NickServ LIST, INFO and DROP), and owners can delete their own (NickServ
+# DROP with the password).
+#
 # The agent is a virtual user (SaslServ by default) with umode +S. Clients on
 # this server talk to it directly. Clients on other servers reach it the usual
 # way, through SASL messages over JELP or TS6 (ENCAP SASL), so a charybdis or
@@ -39,7 +43,8 @@ use MIME::Base64;
 use IO::Async::Function;
 use Digest::SHA qw(hmac_sha256_hex);
 use Scalar::Util qw(weaken);
-use utils qw(conf broadcast ref_to_list irc_match);
+use POSIX qw(strftime);
+use utils qw(conf broadcast notice ref_to_list irc_match);
 
 our ($api, $mod, $pool, $conf, $me);
 
@@ -49,6 +54,7 @@ our (
     $worker,        # IO::Async::Function which talks to the identity provider
     $table,         # Evented::Database certfp table
     $passwords,     # Evented::Database local password table
+    $deleted,       # Evented::Database table of deleted account names
     %mechanisms,    # mechanism name => { start, data }
     %sessions,      # client UID => session hash
     %registering,   # account name => true while a registration is underway
@@ -65,6 +71,11 @@ our %user_commands = (
         code    => \&ucmd_certfp,
         desc    => 'manage TLS certificates which log in to your account',
         params  => '*(opt) *(opt)'
+    },
+    ACCOUNTS => {
+        code    => \&ucmd_accounts,
+        desc    => 'list, show and delete accounts',
+        params  => '-oper(accounts) *(opt) *(opt)'
     }
 );
 
@@ -81,7 +92,16 @@ my @password_format = (
     hash    => 'TEXT',                  # PHC string: $argon2id$... or $pbkdf2-sha256$...
     email   => 'TEXT',                  # email given at registration, if any
     added   => 'INTEGER',               # UNIX time registered
-    changed => 'INTEGER'                # UNIX time the password last changed
+    changed => 'INTEGER',               # UNIX time the password last changed
+    ip      => 'TEXT'                   # IP registered from, if registered here
+);
+
+# Evented::Database deleted account table format. a name stays here until
+# it's registered again or someone logs in to it through the directory.
+my @deleted_format = (
+    account => 'TEXT COLLATE NOCASE',   # account name
+    deleted => 'INTEGER',               # UNIX time deleted
+    by      => 'TEXT'                   # who deleted it
 );
 
 # FAIL REGISTER codes a registration hook may answer with
@@ -99,6 +119,22 @@ sub init {
     # local password hashes for PLAIN.
     $passwords = $conf->table('account_passwords')          or return;
     $passwords->create_or_alter(@password_format);
+
+    # deleted account names.
+    $deleted = $conf->table('account_deleted')              or return;
+    $deleted->create_or_alter(@deleted_format);
+
+    # what opers do with accounts goes to opers and the log.
+    $mod->register_oper_notice(
+        name   => shift @$_,
+        format => shift @$_
+    ) or return foreach (
+        [ account_list        => '%s listed accounts matching %s'           ],
+        [ account_show        => '%s looked up account %s'                  ],
+        [ account_delete      => '%s deleted account %s (%d logged out)'    ],
+        [ account_delete_fail => '%s gave the wrong password to delete account %s' ],
+        [ account_directory   => 'Account %s: %s'                           ]
+    );
 
     # the worker which talks to the identity provider and hashes passwords.
     # it runs in its own process so a slow LDAP server, token endpoint or
@@ -143,6 +179,10 @@ sub init {
 
     # sessions die with their connections.
     $pool->on('connection.done' => \&on_conn_done, 'account.sessions');
+
+    # a server that was split when an account was deleted comes back with
+    # its users still logged in to it.
+    $pool->on('server.end_burst' => \&on_end_burst, 'account.deleted');
 
     return 1;
 }
@@ -320,6 +360,9 @@ sub succeed {
     return if $s->{ended};
     end_session($s);
     D("SASL $$s{mech} login for $$s{uid} as $act_name");
+
+    # a deleted account that's still in the directory. it's in use again.
+    $deleted->rows(account => $act_name)->delete;
 
     # local client
     if (my $conn = $s->{conn}) {
@@ -753,6 +796,8 @@ sub _worker {
     return _check_password(@_)  if $what eq 'check_password';
     return _hash_password(@_)   if $what eq 'hash_password';
     return _register(@_)        if $what eq 'register';
+    return _unregister_hook(@_) if $what eq 'unregister';
+    return _ldap_exists(@_)     if $what eq 'exists';
     return _introspect(@_)      if $what eq 'introspect';
     die "unknown request $what\n";
 }
@@ -789,9 +834,9 @@ sub _register {
     return (1, _hash_password($password), $message);
 }
 
-# POST the registration to the hook. returns (1, undef, message) or
-# (0, code, message, reason to log).
-sub _register_hook {
+# POST something to the hook, signed. returns (1, ok, answer) for a JSON
+# answer, ok being true if it said yes, or (0, reason).
+sub _post_hook {
     my ($hook, $info) = @_;
     require HTTP::Tiny;
     require JSON;
@@ -813,13 +858,34 @@ sub _register_hook {
     if (ref $answer ne 'HASH') {
         my $why = $res->{status} == 599 ?
             ($res->{content} =~ s/\s+$//r) : "$$res{status} $$res{reason}";
-        return (0, 'TEMPORARILY_UNAVAILABLE', undef, "hook: $why");
+        return (0, "hook: $why");
     }
+    return (1, $answer->{ok} && $res->{success}, $answer);
+}
+
+# POST the registration to the hook. returns (1, undef, message) or
+# (0, code, message, reason to log).
+sub _register_hook {
+    my ($hook, $info) = @_;
+    my ($answered, $ok, $answer) = _post_hook($hook,
+        { action => 'register', %$info });
+    return (0, 'TEMPORARILY_UNAVAILABLE', undef, $ok) if !$answered;
     my $message = $answer->{message};
-    return (1, undef, $message) if $answer->{ok} && $res->{success};
+    return (1, undef, $message) if $ok;
     my $code = $answer->{code} // '';
     $code = 'TEMPORARILY_UNAVAILABLE' if !$hook_codes{$code};
     return (0, $code, $message);
+}
+
+# ask the hook to remove a deleted account from the directory. returns
+# (1, message) if it did, or (0, why it didn't).
+sub _unregister_hook {
+    my ($hook, $info) = @_;
+    my ($answered, $ok, $answer) = _post_hook($hook,
+        { action => 'delete', %$info });
+    return (0, $ok) if !$answered;
+    return (1, $answer->{message}) if $ok;
+    return (0, $answer->{message} // 'the hook said no');
 }
 
 # returns (1) or (0, reason, wrong). wrong is true for invalidCredentials.
@@ -1032,9 +1098,36 @@ sub account_exists {
     my $act_name = shift;
     return 1 if defined local_hash($act_name);
     return 1 if $table->rows(account => $act_name)->count;
-    return scalar grep {
+    return scalar logged_in_users($act_name);
+}
+
+# users logged in to an account, on any server.
+sub logged_in_users {
+    my $act_name = shift;
+    return grep {
         $_->{account} && lc $_->{account}{name} eq $act_name
     } $pool->all_users;
+}
+
+# true if the name was deleted too recently to be registered again. channel
+# access lists and the like may still name it, so someone else taking it
+# right away would step into them.
+sub is_held {
+    my $act_name = shift;
+    my $days = aconf('delete_hold') // 30;
+    my ($when) = $deleted->rows(account => $act_name)->select('deleted');
+    return defined $when && $when > time - $days * 86400;
+}
+
+# the registration hook's options, if there is one.
+sub hook_options {
+    my $url = aconf('register_url');
+    return if !length $url;
+    return {
+        url     => $url,
+        secret  => aconf('register_secret'),
+        timeout => aconf('register_timeout') || 10
+    };
 }
 
 # true if this IP may register another account now.
@@ -1106,6 +1199,9 @@ sub register_account {
     return $fail->(ACCOUNT_EXISTS => $act_name,
         'That account already exists')
         if $registering{$act_name} || account_exists($act_name);
+    return $fail->(BAD_ACCOUNT_NAME => $act_name,
+        'That account was deleted recently and can\'t be registered yet')
+        if is_held($act_name);
 
     # email and password.
     return $fail->(INVALID_EMAIL => $act_name,
@@ -1127,12 +1223,7 @@ sub register_account {
 
     # the hook, if any, then the hash, in the worker. this counts toward the
     # IP limit now, so that many connections at once can't get around it.
-    my $url = aconf('register_url');
-    my $hook = length $url ? {
-        url     => $url,
-        secret  => aconf('register_secret'),
-        timeout => aconf('register_timeout') || 10
-    } : undef;
+    my $hook = hook_options();
     my $info = {
         account => $act_name,
         email   => length $email ? $email : undef,
@@ -1177,8 +1268,10 @@ sub register_account {
             hash    => $code_or_hash,
             email   => $info->{email},
             added   => time,
-            changed => time
+            changed => time,
+            ip      => $ip
         );
+        $deleted->rows(account => $act_name)->delete;
         L("Registered account $act_name from $ip");
         return if $gone;
 
@@ -1241,6 +1334,270 @@ sub reg_fail {
     return $conn->_send_std(FAIL => @args)
         if $conn->has_cap('draft/account-registration');
     $conn->sendfail(@args);
+}
+
+######################
+### ADMINISTRATION ###
+################################################################################
+
+my $list_max = 100;     # most accounts LIST shows at once
+
+# a function which sends a user lines, as server notices, or as notices from
+# NickServ if $via_nickserv. it does nothing once the user is gone.
+sub replier {
+    my ($user, $via_nickserv) = @_;
+    weaken($user);
+    return sub {
+        my $line = shift;
+        return if !$user;
+        return $user->server_notice(accounts => $line) if !$via_nickserv;
+        $user->do_privmsgnotice(notice => $nickserv, $line, force => 1)
+            if $nickserv;
+        return;
+    };
+}
+
+sub fmt_time {
+    my $time = shift // return 'an unknown time';
+    return strftime('%Y-%m-%d %H:%M:%S UTC', gmtime $time);
+}
+
+# the oper blocks which list an account, as oper_by_account matches them.
+sub oper_blocks_for {
+    my $act_name = shift;
+    return grep {
+        my %oper = $conf->hash_of_block([ 'oper', $_ ]);
+        grep { lc $_ eq $act_name } ref_to_list($oper{account});
+    } sort $conf->names_of_block('oper');
+}
+
+# ACCOUNTS LIST [mask]
+# ACCOUNTS SHOW <account>
+# ACCOUNTS DELETE <account>
+sub ucmd_accounts {
+    my ($user, $event, $sub, $arg) = @_;
+    $sub = uc($sub // 'LIST');
+    my $say = replier($user);
+    return list_accounts($user, $arg, $say) if $sub eq 'LIST';
+    if (($sub eq 'SHOW' || $sub eq 'DELETE') && length $arg) {
+        my $act_name = valid_account($arg);
+        return $say->('That is not a valid account name') if !$act_name;
+        return show_account($user, $act_name, $say) if $sub eq 'SHOW';
+        return delete_account($user, $act_name, $say);
+    }
+    $say->('Usage: ACCOUNTS [LIST [mask] | SHOW <account> | DELETE <account>]');
+    return;
+}
+
+# the accounts known here whose names match a mask: those with a local
+# password or certificates, and those someone is logged in to right now.
+# accounts only in the directory can't be listed, since juno can't ask it
+# for every name.
+sub list_accounts {
+    my ($user, $mask, $say) = @_;
+    $mask = '*' if !length $mask;
+    notice(account_list => $user->notice_info, $mask);
+
+    my %acts;
+    $acts{ lc $_ }{password}++ for $passwords->rows->select('account');
+    $acts{ lc $_ }{certs}++    for $table->rows->select('account');
+    $acts{ lc $_->{account}{name} }{online}++
+        for grep { $_->{account} } $pool->all_users;
+    my @names = grep { irc_match($_, $mask) } sort keys %acts;
+    my @shown = @names > $list_max ? @names[0 .. $list_max - 1] : @names;
+
+    foreach my $name (@shown) {
+        my $act = $acts{$name};
+        my @how;
+        push @how, 'password' if $act->{password};
+        push @how, $act->{certs} == 1 ?
+            '1 certificate' : "$$act{certs} certificates"
+            if $act->{certs};
+        push @how, has_directory() ? 'directory' : 'nothing stored here'
+            if !@how;
+        my $line = "\2$name\2: ".join(', ', @how);
+        $line .= "; logged in from $$act{online} client".
+            ($act->{online} == 1 ? '' : 's')
+            if $act->{online};
+        $say->($line);
+    }
+
+    $say->('... and '.(@names - @shown).' more. Use a narrower mask')
+        if @names > @shown;
+    $say->(scalar(@names).' account'.(@names == 1 ? '' : 's').
+        " matching \2$mask\2");
+    $say->('Accounts that are only in the directory are listed only while '.
+        'someone is logged in to them')
+        if has_directory();
+    return 1;
+}
+
+# everything known about one account.
+sub show_account {
+    my ($user, $act_name, $say) = @_;
+    notice(account_show => $user->notice_info, $act_name);
+
+    my %pw    = $passwords->row(account => $act_name)->select_hash;
+    my @certs = $table->rows(account => $act_name)->select_hash;
+    my @users = logged_in_users($act_name);
+    my @opers = oper_blocks_for($act_name);
+    my ($when, $by) = $deleted->row(account => $act_name)
+        ->select('deleted', 'by');
+
+    if (!%pw && !@certs && !@users && !defined $when && !has_directory()) {
+        $say->("No account \2$act_name\2 is known here");
+        return;
+    }
+
+    # the account's own details, then the directory, then the network.
+    my @before = ("Account \2$act_name\2");
+    if (%pw && length $pw{ip}) {
+        push @before, 'Registered: '.fmt_time($pw{added})." from $pw{ip}";
+    }
+    elsif (%pw) {
+        push @before, 'Local password since: '.fmt_time($pw{added});
+    }
+    else {
+        push @before, 'Local password: none';
+    }
+    push @before, 'Password changed: '.fmt_time($pw{changed})
+        if %pw && $pw{changed} && $pw{changed} != ($pw{added} // 0);
+    push @before, 'Email: '.(length $pw{email} ? $pw{email} : 'none');
+    push @before, 'Certificates: '.(@certs ? scalar @certs : 'none');
+    push @before, "Certificate: $$_{certfp}, added ".fmt_time($_->{added})
+        foreach @certs;
+
+    my @after = 'Logged in: '.(@users ?
+        scalar(@users).' client'.(@users == 1 ? '' : 's').': '.
+        join(', ', map { "$$_{nick} ($$_{server}{name})" } @users) : 'no');
+    push @after, 'Oper blocks: '.(@opers ? join(', ', @opers) : 'none');
+    push @after, 'Deleted: '.fmt_time($when).", by $by"
+        if defined $when;
+    push @after, "End of account \2$act_name\2";
+
+    my $show = sub { $say->($_) foreach @before, @_, @after };
+    return $show->() if !has_directory();
+
+    # ask the directory, if it can be asked.
+    my $search = ldap_search_options()
+        or return $show->("Directory: can't be looked up from here");
+    work(exists => [ $search, $act_name ], sub {
+        my ($err, $asked, $found, $why) = @_;
+        $show->('Directory: '.(
+            $err     ? "couldn't be asked" :
+            !$asked  ? "couldn't be asked ($why)" :
+            $found   ? 'has it' : "doesn't have it"
+        ));
+    });
+    return 1;
+}
+
+# delete an account. its local password and certificates go, and everyone
+# logged in to it is logged out, everywhere. the name is held back from
+# registration for a while (see is_held). with a registration hook, the hook
+# is asked to remove it from the directory too.
+sub delete_account {
+    my ($user, $act_name, $say) = @_;
+    my $had_password = defined local_hash($act_name);
+    my $certs = $table->rows(account => $act_name)->count;
+    my @users = logged_in_users($act_name);
+    if (!$had_password && !$certs && !@users) {
+        $say->("No account \2$act_name\2 is known here");
+        return;
+    }
+
+    # it goes here, and everyone logged in to it is logged out. servers that
+    # are split now are dealt with when they come back (on_end_burst).
+    $passwords->rows(account => $act_name)->delete;
+    $table->rows(account => $act_name)->delete;
+    $deleted->rows(account => $act_name)->delete;
+    $deleted->insert(
+        account => $act_name,
+        deleted => time,
+        by      => $user->notice_info." on $$user{server}{name}"
+    );
+    $_->do_logout foreach @users;
+    notice(account_delete => $user->notice_info, $act_name, scalar @users);
+    $say->("Account \2$act_name\2 deleted; ".scalar(@users).
+        ' client'.(@users == 1 ? '' : 's').' logged out');
+
+    # the directory. without a hook, it's left there if there is one.
+    my $hook = hook_options();
+    if (!$hook) {
+        return 1 if !has_directory();
+        my $why = 'left in the directory: there is no registration hook '.
+            'to remove it with, so it can still log in there';
+        notice(account_directory => $act_name, $why);
+        $say->("\2$act_name\2 was $why");
+        return 1;
+    }
+    work(unregister => [ $hook, {
+        account => $act_name,
+        server  => $me->name
+    } ], sub {
+        my ($err, $ok, $message) = @_;
+        my $result = $ok ? 'removed from the directory' :
+            'left in the directory: '.(clean_message($message) //
+            $err // 'the hook failed');
+        notice(account_directory => $act_name, $result);
+        $say->("\2$act_name\2 was $result");
+    });
+    return 1;
+}
+
+# an account's owner deletes it, giving the password again.
+sub drop_own_account {
+    my ($user, $act_name, $password, $say) = @_;
+    my $mine = $user->{account} ? lc $user->{account}{name} : '';
+    if ($mine ne $act_name) {
+        $say->('You can only delete the account you are logged in to');
+        return;
+    }
+    my $hash = local_hash($act_name);
+    my $ldap = ldap_options();
+    if (!defined $hash && !$ldap) {
+        $say->('Your account has no password to check. '.
+            'Ask an IRC operator to delete it');
+        return;
+    }
+    weaken(my $weak = $user);
+    work(check_password => [ $hash, $ldap, $act_name, $password ], sub {
+        my ($err, $ok) = @_;
+        my $user = $weak or return;
+        if ($err) {
+            $say->("Your password couldn't be checked. Try again later");
+            return;
+        }
+        if (!$ok) {
+            notice(account_delete_fail => $user->notice_info, $act_name);
+            $say->('Wrong password');
+            return;
+        }
+        delete_account($user, $act_name, $say)
+            if $user->{account} && lc $user->{account}{name} eq $act_name;
+    });
+    return 1;
+}
+
+# a server finished its burst. anyone it brought who is logged in to a
+# deleted account was logged in before it split, and is logged out. (a login
+# through the directory since then would have taken the name off the deleted
+# list.) that waits until the current message is handled: our own burst to
+# the server may still be about to go, and until it has, nothing we send
+# reaches the server.
+sub on_end_burst { $::loop->later(\&logout_deleted) }
+
+sub logout_deleted {
+    my %was_deleted;
+    foreach my $user ($pool->all_users) {
+        next if !$user->{account};
+        my $act_name = lc $user->{account}{name};
+        $was_deleted{$act_name} //=
+            $deleted->rows(account => $act_name)->count;
+        next if !$was_deleted{$act_name};
+        L("Logging $$user{nick} out of deleted account $act_name");
+        $user->do_logout;
+    }
 }
 
 ################
@@ -1338,10 +1695,35 @@ sub on_nickserv_privmsg {
         });
     }
 
+    # DROP <account> <password>, for the account's owner
+    # LIST [mask], INFO <account> and DROP <account>, for opers
+    my $is_admin = $source->is_mode('ircop') && $source->has_flag('accounts');
+    if ($cmd eq 'LIST' || $cmd eq 'INFO' || $cmd eq 'DROP') {
+        my ($arg, $password) = @args;
+        my $say = replier($source, 1);
+        my $act_name = $cmd eq 'LIST' ? undef : valid_account($arg);
+        return $reply->('That is not a valid account name')
+            if $cmd ne 'LIST' && length $arg && !$act_name;
+        return drop_own_account($source, $act_name, $password, $say)
+            if $cmd eq 'DROP' && length $password;
+        return $say->("You need the \2accounts\2 oper flag for $cmd. To ".
+            "delete your own account: \2DROP <account> <password>\2")
+            if !$is_admin;
+        return list_accounts($source, $arg, $say) if $cmd eq 'LIST';
+        return $reply->("Usage: \2$cmd <account>\2") if !$act_name;
+        return show_account($source, $act_name, $say) if $cmd eq 'INFO';
+        return delete_account($source, $act_name, $say);
+    }
+
     $reply->("\2$usage\2 registers an account named ".
         "for your nick and logs you in.");
     $reply->("\2SET PASSWORD <password>\2 sets your account's password. ".
         "You must be logged in.");
+    $reply->("\2DROP <account> <password>\2 deletes your account. ".
+        "You must be logged in to it.");
+    $reply->("\2LIST [mask]\2, \2INFO <account>\2 and \2DROP <account>\2 ".
+        "list, show and delete accounts.")
+        if $is_admin;
     $reply->("Clients can also use \2REGISTER\2 (draft/account-registration)".
         ", and \2CERTFP\2 to log in with a TLS certificate.");
 }

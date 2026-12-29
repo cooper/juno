@@ -78,6 +78,15 @@ module_unload   => '%s unloaded %s'
 module_reload   => '%s reloaded %s'   
 ```
 
+## Accounts
+```
+account_list        => '%s listed accounts matching %s'
+account_show        => '%s looked up account %s'
+account_delete      => '%s deleted account %s (%d logged out)'
+account_delete_fail => '%s gave the wrong password to delete account %s'
+account_directory   => 'Account %s: %s'
+```
+
 ## Modes
 ```
 user_mode_unknown       => 'Attempted to set %s, but this mode is not defined on %s; ignored'
