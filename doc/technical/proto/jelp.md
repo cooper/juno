@@ -1191,6 +1191,62 @@ part of the core JELP protocol implementation. If any unknown command is
 received, servers MAY choose to produce a warning but SHOULD NOT terminate the
 uplink.
 
+### ACCT
+
+```
+:<SID> ACCT <name>,<modified>,<added> ...
+```
+
+Sent by the Account module during burst: every account record the server
+has, with the times it was last modified and registered. Long lists are split
+over several lines. The receiver answers with [`ACCTIDK`](#acctidk) for the
+records it doesn't have, those modified since its own copy, and those
+registered at a different time from its own copy (two registrations of the
+name made on either side of a split).
+
+Account messages are only sent and accepted over links using TLS, unless the
+connect block has `unsafe_plaintext_accounts` on.
+
+[Propagation](#propagation): _none_
+
+### ACCTDEL
+
+```
+@by=<who> :<SID> ACCTDEL <name> <deleted>
+```
+
+An account was deleted at time `deleted`, by `who` (free text). Sent when it
+happens, and during burst for every deletion the server remembers. It is taken
+unless the receiver has a record of the account modified after `deleted`.
+
+[Propagation](#propagation): _broadcast_
+
+### ACCTIDK
+
+```
+:<SID> ACCTIDK <name> ...
+```
+
+In response to [`ACCT`](#acct), requests the records named.
+
+[Propagation](#propagation): _none_
+
+### ACCTINFO
+
+```
+@hash=...;email=...;added=...;changed=...;ip=...;modified=...;origin=...;certfps=<fp>:<added>,... :<SID> ACCTINFO <name>
+```
+
+A whole account record, sent whenever anything about the account changes and
+in response to [`ACCTIDK`](#acctidk). Tags that would be empty are left out;
+`added` and `modified` are required. `origin` is the name of the server it was
+registered on. The receiver replaces its copy if the record is the same
+registration (same `added` and `origin`) and newer, or if it is a different
+registration that is older (ties go to the lower `origin`), and only if it
+has no deletion of the account at least as new as `modified`.
+
+[Propagation](#propagation): _broadcast_
+
 ### BAN
 
 During burst, lists all known global ban identifiers and the times at which

@@ -288,7 +288,10 @@ sub saslmechlist {
         $source_serv,   # services server
         $mechs          # comma-separated mechanisms
     ) = @_;
-    M::SASL::set_mechanisms($mechs);
+
+    # with Account, this server is its own agent and offers its own list.
+    M::SASL::set_mechanisms($mechs)
+        unless defined &M::Account::is_agent_uid && $M::Account::agent;
 
     #=== Forward ===#
     $msg->broadcast(sasl_mechlist => $source_serv, $mechs);
