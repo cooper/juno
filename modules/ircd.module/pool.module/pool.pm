@@ -50,18 +50,30 @@ sub new_connection {
     # become an event listener.
     $conn->add_listener($pool, 'connection');
 
-    # update total connection count
-    my $conn_num = v('connection_count') + 1;
-    set_v(connection_count => $conn_num);
-    notice(new_connection => $conn->{ip}, $conn_num, $conn->class_name);
-
     # update maximum connection count.
     if (scalar keys %{ $pool->{connections} } > v('max_connection_count')) {
         set_v(max_connection_count => scalar keys %{ $pool->{connections} });
     }
 
-    $conn->fire('new');
+    # with the later option, the connection's address might still change (a
+    # trusted proxy can give the client's in a WebSocket handshake), so the
+    # caller calls start_connection once it knows.
+    $pool->start_connection($conn) unless $opts{later};
     return $conn;
+}
+
+# announce a new connection and fire connection.new, which starts the hostname
+# lookup, ident, DNSBL and ban checks.
+sub start_connection {
+    my ($pool, $conn) = @_;
+    return if $conn->{started}++ || $conn->{goodbye};
+
+    # update total connection count
+    my $conn_num = v('connection_count') + 1;
+    set_v(connection_count => $conn_num);
+    notice(new_connection => $conn->{ip}, $conn_num, $conn->class_name);
+
+    $conn->fire('new');
 }
 
 # find a connection by its stream.

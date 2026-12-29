@@ -35,6 +35,7 @@ use 5.010;
 use Digest::SHA  qw(sha1);
 use MIME::Base64 qw(encode_base64);
 use Encode       ();
+use Socket       qw(AF_INET AF_INET6 inet_pton inet_ntop);
 use utils qw(conf irc_match ref_to_list);
 
 our ($api, $mod, $me, $pool, $conf);
@@ -162,6 +163,9 @@ sub _handshake {
         "WebSocket origin not allowed: $origin")
         if defined $origin && !origin_allowed($origin);
 
+    # behind a trusted proxy, the client's address is in a header.
+    _use_proxy($conn, \%h);
+
     # the first subprotocol the client asks for which is supported. if none
     # is, the connection still opens without one, and lines are sent as text.
     my ($protocol) = grep { exists $subprotocols{$_} }
@@ -180,10 +184,15 @@ sub _handshake {
         '', ''
     );
     $ws->{open} = 1;
-    D('WebSocket from '.$conn->{ip}.' with '.($protocol // 'no subprotocol'));
+    D('WebSocket from '.$conn->{ip}.
+        ($conn->{proxy_ip} ? " via $$conn{proxy_ip} ($$conn{proxy})" : '').
+        ' with '.($protocol // 'no subprotocol'));
 
     # send what was held back.
     send_line($conn, $_) foreach @{ delete $ws->{pending} || [] };
+
+    # now the address is known, the lookups and ban checks can start.
+    $pool->start_connection($conn);
     return 1;
 }
 
@@ -191,6 +200,113 @@ sub _handshake {
 sub origin_allowed {
     my $origin = shift;
     return irc_match($origin, ref_to_list(conf('websocket', 'origins')));
+}
+
+###############
+### PROXIES ###
+###############
+
+# a trusted proxy, in a [ proxy ] block, says in a header where the client
+# connected from. that address replaces the proxy's. with secure on, the
+# connection is also secure if the proxy says the client used https or wss.
+sub _use_proxy {
+    my ($conn, $h) = @_;
+    my $name   = trusted_proxy($conn->{ip}) // return;
+    my %proxy  = $conf->hash_of_block(['proxy', $name]);
+    my $header = lc($proxy{header} // 'X-Forwarded-For');
+    my $value  = $h->{$header};
+
+    # each hop is [ address, scheme ]. the proxy adds the last one, and anything
+    # before it could have come from the client. so walk back from the end past
+    # other trusted proxies; the first address which isn't one is the client.
+    # if the header isn't a list of addresses, as far as it goes back, the
+    # proxy's own address is kept.
+    my @hops = !defined $value          ? ()
+             : $header eq 'forwarded'   ? _forwarded($value)
+             : map [ $_ ], split /,/, $value;
+    my ($ip, $scheme);
+    foreach my $hop (reverse @hops) {
+        my $hop_ip = _clean_ip($hop->[0]) // last;
+        ($ip, $scheme) = ($hop_ip, $hop->[1]);
+        last if !defined trusted_proxy($ip);
+    }
+    if (!defined $ip) {
+        D("Proxy $name ($$conn{ip}) gave no client address in $header");
+        return;
+    }
+
+    # the scheme is in the same Forwarded element, or the last of
+    # X-Forwarded-Proto.
+    $scheme //= (split /\s*,\s*/, $h->{'x-forwarded-proto'} // '')[-1]
+        if $header ne 'forwarded';
+    $conn->{ssl} = 1
+        if $proxy{secure} && lc($scheme // '') =~ m/^\s*(https|wss)\s*$/;
+
+    # the address and hostname are the client's now. the class is chosen
+    # again by them. Ident has no connection from the client to ask about.
+    $conn->{proxy}    = $name;
+    $conn->{proxy_ip} = $conn->{ip};
+    $conn->{ip}       = $conn->{host} = $ip;
+    delete $conn->{class_name};
+}
+
+# the name of the [ proxy ] block which trusts an address, if any.
+# the first by name wins if more than one does.
+sub trusted_proxy {
+    my $ip = shift;
+    foreach my $name (sort $conf->names_of_block('proxy')) {
+        return $name if grep { _address_match($ip, $_) }
+            ref_to_list(conf(['proxy', $name], 'address'));
+    }
+    return;
+}
+
+# true if an address matches a mask: an address with wildcards, or a network
+# in CIDR notation like 10.0.0.0/8 or fd00::/8
+sub _address_match {
+    my ($ip, $mask) = @_;
+    my ($net, $bits) = $mask =~ m{^(.+)/(\d+)$}
+        or return irc_match($ip, $mask);
+    my ($ip_bin, $net_bin) = (_pton($ip), _pton($net));
+    return if !defined $ip_bin || !defined $net_bin
+        || length $ip_bin != length $net_bin
+        || $bits > 8 * length $net_bin;
+    return unpack("B$bits", $ip_bin) eq unpack("B$bits", $net_bin);
+}
+
+# an address in binary, or undef if it isn't one
+sub _pton {
+    my $ip = shift;
+    return inet_pton(index($ip, ':') == -1 ? AF_INET : AF_INET6, $ip);
+}
+
+# an address from a header, without quotes, brackets or a port, the way
+# connections' addresses are written. undef if it isn't an address, like
+# Forwarded's "unknown" or "_hidden".
+sub _clean_ip {
+    my $ip = shift // return;
+    $ip =~ s/^\s+|\s+$//g;
+    $ip =~ s/^"(.*)"$/$1/;
+    if    ($ip =~ m/^\[([^\]]+)\](?::\d+)?$/) { $ip = $1 }  # [IPv6]:port
+    elsif ($ip =~ m/^([\d.]+):\d+$/)          { $ip = $1 }  # IPv4:port
+    my $bin = _pton($ip) // return;
+    $ip = inet_ntop(length $bin == 4 ? AF_INET : AF_INET6, $bin);
+    return utils::safe_ip(utils::embedded_ipv4($ip) || $ip);
+}
+
+# the for= and proto= of each element of a Forwarded header (RFC 7239)
+sub _forwarded {
+    my @hops;
+    foreach my $element (split /,/, shift) {
+        my %param;
+        foreach (split /;/, $element) {
+            my ($key, $value) = m/^\s*([^=\s]+)\s*=\s*(.*?)\s*$/ or next;
+            $value =~ s/^"(.*)"$/$1/;
+            $param{ lc $key } = $value;
+        }
+        push @hops, [ @param{'for', 'proto'} ];
+    }
+    return @hops;
 }
 
 # refuse the handshake and close the connection

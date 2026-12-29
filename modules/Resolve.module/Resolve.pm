@@ -13,7 +13,10 @@ use warnings;
 use strict;
 
 use utils 'safe_ip';
-use Socket qw(SOCK_STREAM);
+use Socket qw(
+    SOCK_STREAM AF_INET AF_INET6 inet_pton
+    pack_sockaddr_in pack_sockaddr_in6
+);
 
 our ($api, $mod, $me, $pool);
 
@@ -40,10 +43,11 @@ sub resolve_address {
     # prevent connection registration from completing.
     $conn->reg_wait('resolve');
 
-    # peername -> human-readable hostname
-    my $resolve_future = $::loop->resolver->getnameinfo(
-        addr => $conn->sock->peername
-    );
+    # peername -> human-readable hostname. behind a trusted proxy, that's the
+    # client's address, which the proxy gave, not the proxy's.
+    my $addr = $conn->{proxy_ip} ? _sockaddr($conn->{ip}) : $conn->sock->peername;
+    return on_error($conn, 'bad address') if !$addr;
+    my $resolve_future = $::loop->resolver->getnameinfo(addr => $addr);
 
     my $timeout_future = $::loop->timeout_future(after => 3);
     my $f = Future->wait_any($resolve_future, $timeout_future);
@@ -51,6 +55,14 @@ sub resolve_address {
     $f->on_done(sub { on_got_host1($conn, @_   ) });
     $f->on_fail(sub { on_error    ($conn, shift) });
     $conn->adopt_future(resolve_host1 => $f);
+}
+
+# a socket address for an IP address
+sub _sockaddr {
+    my $ip = shift;
+    my $v6 = index($ip, ':') != -1;
+    my $bin = inet_pton($v6 ? AF_INET6 : AF_INET, $ip) // return;
+    return $v6 ? pack_sockaddr_in6(0, $bin) : pack_sockaddr_in(0, $bin);
 }
 
 # Step 2: getaddrinfo()

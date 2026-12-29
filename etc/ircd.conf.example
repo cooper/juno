@@ -211,6 +211,20 @@
 #    origins = [ 'https://web.example.com' ]
 
 
+# WebSocket proxies: a proxy or tunnel in front of wsport or wssslport, trusted
+# to give the client's real address in a header. Only use a header the proxy
+# always sets itself. See doc/config.md#proxies for nginx, Caddy, HAProxy,
+# Cloudflare's proxy and more.
+#
+# Cloudflare Tunnel, with cloudflared on this machine:
+
+#[ proxy: cloudflared ]
+#
+#    address = [ '127.0.0.1', '::1' ]           # where the proxy connects from
+#    header  = 'CF-Connecting-IP'               # default: X-Forwarded-For
+#    secure  = on                               # https/wss clients count as secure
+
+
 # IPv6 listen
 
 [ listen: :: ]

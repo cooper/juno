@@ -36,13 +36,13 @@ trap 'exit 1' INT TERM
 # fake LDAP server and token endpoint that its accounts are checked against;
 # then d.test's client, server and TLS ports and its fake registration hook;
 # then e.test's client and server ports; then a.test's WebSocket ports, plain
-# and TLS
+# and TLS, and b.test's plain one
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
     C_CLIENT C_SERVER C_TS6 C_SSL LDAP_PORT OAUTH_PORT \
-    D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER A_WS A_WSS <<EOF
+    D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER A_WS A_WSS B_WS <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(20)]
+socks = [socket.socket() for _ in range(21)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -187,10 +187,16 @@ setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" Configuration::Se
 "[ confset ]
     write_file = on
 [ websocket ]
-    origins = [ 'https://web.example', 'https://*.allowed.example' ]"
+    origins = [ 'https://web.example', 'https://*.allowed.example' ]
+[ proxy: test ]
+    address = [ '127.0.0.0/8' ]
+    header  = 'X-Forwarded-For'
+    secure  = on"
 sleep 2
+
+# b.test has a WebSocket port too, but trusts no proxy.
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
-    auto_timer       = 3' '' Configuration::Set
+    auto_timer       = 3' "wsport = [ $B_WS ]" Configuration::Set
 
 # c.test isn't linked to a.test or b.test. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
@@ -252,7 +258,7 @@ setup e 4 "$E_CLIENT" "$E_SERVER" c "$C_SERVER" 'autoconnect
 
 export JUNO_TEST_D="$D_CLIENT" JUNO_TEST_HOOK="$HOOK_PORT" JUNO_TEST_E="$E_CLIENT"
 export JUNO_TEST_A="$A_CLIENT" JUNO_TEST_B="$B_CLIENT" JUNO_TEST_A_TS6="$A_TS6"
-export JUNO_TEST_A_WS="$A_WS"
+export JUNO_TEST_A_WS="$A_WS" JUNO_TEST_B_WS="$B_WS"
 export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$C_TS6"
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
 export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"

@@ -27,6 +27,8 @@ but are present here.
 * [Services options](#services-options)
 * [Accounts](#accounts)
 * [Listening](#listening)
+  * [WebSocket](#websocket)
+  * [Proxies](#proxies)
 * [Server uplinks](#server-uplinks)
 * [IRC operators](#irc-operators)
 * [Command aliases](#command-aliases)
@@ -772,9 +774,80 @@ UTF-8 have the invalid bytes replaced with `U+FFFD`. A line from a WebSocket
 client is two bytes shorter than the class's `max_bytes_line` allows, since it
 has no CRLF.
 
-The address a client connects from is its IP. juno doesn't read
-`X-Forwarded-For` or similar headers, so a WebSocket proxy in front of juno
-would make every client appear to come from the proxy.
+### Proxies
+
+If WebSocket clients reach juno through a proxy or tunnel (Cloudflare Tunnel,
+nginx, Caddy, HAProxy, ngrok and so on), they would all appear to come from the
+proxy's address. A `[ proxy ]` block names a proxy juno trusts to say where the
+client really connected from, in an HTTP header of the WebSocket handshake.
+That address then counts for everything: hostname lookups, DNSBL, bans,
+per-IP limits, connection classes, cloaks, SASL and WHOIS. Ident is skipped,
+since the client didn't connect to juno itself, so the username has a `~`.
+
+    [ proxy: cloudflared ]
+
+        # Where the proxy connects to juno from. Addresses, wildcards, and
+        # networks in CIDR notation are all accepted.
+        address = [ '127.0.0.1', '::1' ]
+
+        # The header with the client's address. The default is
+        # X-Forwarded-For. Forwarded (RFC 7239) is understood too.
+        header = 'CF-Connecting-IP'
+
+        # If on, the connection is secure (+Z, 671 in WHOIS, allowed in +S
+        # channels) when the proxy says the client used https or wss, in
+        # X-Forwarded-Proto or the proto= of Forwarded. Use it when the proxy
+        # sets that header itself and the hop from the proxy to juno can't be
+        # snooped on, like localhost.
+        secure = on
+
+Only use a header that the proxy always sets itself. One it passes along from
+the client unchanged would let anybody claim any address. For the
+`X-Forwarded-For` and `Forwarded` lists, which proxies add to, juno reads from
+the end, skipping addresses of proxies it trusts. The first one which isn't a
+trusted proxy is the client. If the header is missing or isn't an address, the
+proxy's own address is kept. Headers from a connection that isn't a trusted
+proxy are ignored.
+
+The block's name is just a label, used in the debug log. If an address matches
+more than one block, the first by name is used, so give each proxy its own
+addresses. Proxies are only trusted on `wsport` and `wssslport`, where there's
+an HTTP handshake to read headers from.
+
+Some common setups:
+
+    # Cloudflare Tunnel, with cloudflared on the same machine pointed at
+    # ws://localhost:8080. Cloudflare sets CF-Connecting-IP and
+    # X-Forwarded-Proto.
+    [ proxy: cloudflared ]
+        address = [ '127.0.0.1', '::1' ]
+        header  = 'CF-Connecting-IP'
+        secure  = on
+
+    # Cloudflare's proxy (an orange-cloud DNS record) connecting straight to
+    # wssslport. address is Cloudflare's ranges, all of those listed at
+    # https://www.cloudflare.com/ips/ (only a few are shown here, and the
+    # list changes now and then). No secure is
+    # needed: Cloudflare connects over TLS, so the connection is already
+    # secure.
+    [ proxy: cloudflare ]
+        address = [ '173.245.48.0/20', '103.21.244.0/22', '2400:cb00::/32' ]
+        header  = 'CF-Connecting-IP'
+
+    # nginx on the same machine, with:
+    #   proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    #   proxy_set_header X-Forwarded-Proto $scheme;
+    # Caddy's reverse_proxy, HAProxy's "option forwardfor" and ngrok set
+    # X-Forwarded-For the same way.
+    [ proxy: nginx ]
+        address = [ '127.0.0.1', '::1' ]
+        header  = 'X-Forwarded-For'
+        secure  = on
+
+    # a proxy in another container on a Docker network
+    [ proxy: docker ]
+        address = [ '172.16.0.0/12' ]
+        header  = 'X-Forwarded-For'
 
 ## Server uplinks
 

@@ -11,6 +11,7 @@
 #   JUNO_TEST_SSL_DIR  directory with client.pem and client.key (optional)
 #   JUNO_TEST_A_WS  WebSocket port of the first server
 #   JUNO_TEST_A_WSS WebSocket TLS port of the first server (optional)
+#   JUNO_TEST_B_WS  WebSocket port of the second server, which trusts no proxy
 #   JUNO_TEST_LOG   log file of the first server
 #
 # usage: ircv3.py [--wait-link] [test name ...]
@@ -26,6 +27,7 @@ A_SSL = int(os.environ.get('JUNO_TEST_A_SSL') or 0)
 SSL_DIR = os.environ.get('JUNO_TEST_SSL_DIR', '')
 A_WS = int(os.environ.get('JUNO_TEST_A_WS') or 0)
 A_WSS = int(os.environ.get('JUNO_TEST_A_WSS') or 0)
+B_WS = int(os.environ.get('JUNO_TEST_B_WS') or 0)
 LOG = os.environ.get('JUNO_TEST_LOG', '')
 
 ALL = ['message-tags', 'echo-message', 'account-tag', 'batch', 'server-time',
@@ -4710,7 +4712,7 @@ OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 1, 2, 8, 9, 10
 # is one message.
 class WS:
     def __init__(s, port=None, protocols=('binary.ircv3.net', 'text.ircv3.net'),
-                 origin=None, tls=False, version='13'):
+                 origin=None, tls=False, version='13', headers=()):
         sock = socket.create_connection(('127.0.0.1', port or A_WS))
         if tls:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -4728,6 +4730,7 @@ class WS:
             head.append('Sec-WebSocket-Protocol: ' + ', '.join(protocols))
         if origin:
             head.append(f'Origin: {origin}')
+        head += headers
         sock.sendall(('\r\n'.join(head) + '\r\n\r\n').encode())
         end = time.time() + 5
         while b'\r\n\r\n' not in s.buf and not s.closed and time.time() < end:
@@ -4963,6 +4966,60 @@ def websocket_over_tls_is_secure():
     w.wait(' 318 ')
     assert find(w.log, lambda l: ' 671 ' in l), \
         f'not a secure connection: {w.log[-8:]}'
+
+# a WebSocket client's own WHOIS: its 378 (address) line, and whether it's
+# secure (671)
+def ws_whois_self(w):
+    mark = len(w.log)
+    w.send(f'WHOIS {w.nick}')
+    w.wait(' 318 ')
+    lines = w.log[mark:]
+    host = find(lines, lambda l: ' 378 ' in l)
+    assert host, f'no 378: {lines}'
+    return host[0], bool(find(lines, lambda l: ' 671 ' in l))
+
+# a.test trusts 127.0.0.0/8 as a proxy which sends X-Forwarded-For, with
+# secure on. the client's address is the last one in the header which isn't a
+# trusted proxy; if there's none, it's the proxy's own.
+@test
+def websocket_trusted_proxy_gives_address():
+    ws_port()
+    for xff, want in (('198.51.100.7', '198.51.100.7'),
+                      ('203.0.113.1, 198.51.100.8, 127.0.0.1', '198.51.100.8'),
+                      ('[2001:DB8::5]:4711', '2001:db8::5'),
+                      ('198.51.100.9:4711', '198.51.100.9'),
+                      ('198.51.100.10, unknown', '127.0.0.1'),
+                      (None, '127.0.0.1')):
+        headers = [f'X-Forwarded-For: {xff}'] if xff is not None else []
+        w = WS(headers=headers)
+        assert w.accepted, f'{xff}: {w.status}'
+        w.register()
+        host, secure = ws_whois_self(w)
+        assert host.endswith(f' {want}'), f'{xff}: {host}'
+        assert not secure, f'{xff}: secure without X-Forwarded-Proto'
+
+@test
+def websocket_trusted_proxy_says_secure():
+    ws_port()
+    for proto, want in (('https', True), ('http, https', True),
+                        ('https, http', False)):
+        w = WS(headers=['X-Forwarded-For: 198.51.100.11',
+                        f'X-Forwarded-Proto: {proto}']).register()
+        host, secure = ws_whois_self(w)
+        assert host.endswith(' 198.51.100.11'), f'{proto}: {host}'
+        assert secure == want, f'{proto}: secure is {secure}'
+
+# b.test trusts no proxy, so the headers are ignored
+@test
+def websocket_untrusted_proxy_headers_ignored():
+    if not B_WS:
+        raise Skip('no WebSocket port on b.test')
+    w = WS(port=B_WS, headers=['X-Forwarded-For: 198.51.100.12',
+                               'CF-Connecting-IP: 198.51.100.12',
+                               'X-Forwarded-Proto: https']).register()
+    host, secure = ws_whois_self(w)
+    assert host.endswith(' 127.0.0.1'), f'address from a header: {host}'
+    assert not secure, 'secure from a header'
 
 # --- draft/ICON in RPL_ISUPPORT ---
 

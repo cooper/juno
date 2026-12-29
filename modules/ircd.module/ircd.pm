@@ -886,7 +886,12 @@ sub handle_connect {
     return unless $stream->{write_handle};
 
     # create connection object. this fails if the peer is already gone.
-    my $conn = $pool->new_connection(stream => $stream);
+    # on a WebSocket port, the client's address might come from a trusted
+    # proxy in the handshake, so the connection starts after that.
+    my $conn = $pool->new_connection(
+        stream => $stream,
+        later  => $listener->{websocket}
+    );
     if (!$conn) {
         $stream->close_now;
         return;
