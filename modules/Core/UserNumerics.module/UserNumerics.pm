@@ -208,12 +208,30 @@ sub isp_core {
         NAMELEN     => conf('limit', 'realname'),
         WHOX        => $yes,
         CLIENTTAGDENY => join(',', message::client_tag_deny()) || undef,
+        'draft/ICON'  => &isp_icon,
         MAXTARGETS  => 1                    # FIXME: (#53) needs work
       # ELIST       => 'flags'              # TODO: (#27) not implemented yet
     );
 
     # inject them
     @$supported{ keys %core_supported } = values %core_supported;
+}
+
+# draft/ICON in RPL_ISUPPORT: [ server ] icon, passed through as written,
+# including a {size} template. a value that isn't an http or https URL, or
+# has whitespace or a backslash which would need escaping in ISUPPORT, is
+# not advertised, and is logged once.
+my $icon_warned = '';
+sub isp_icon {
+    my $icon = conf('server', 'icon');
+    return undef if !defined $icon || !length $icon;
+    return $icon if $icon =~ m{^https?://[^\s/?#\\]+[^\s\\]*$}i;
+    if ($icon_warned ne $icon) {
+        $icon_warned = $icon;
+        L("[ server ] icon is not an http or https URL, so it is not ".
+          "advertised: $icon");
+    }
+    return undef; # not a bare return: this is called in a hash list
 }
 
 # CHANMODES in RPL_ISUPPORT.
