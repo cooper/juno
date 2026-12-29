@@ -28,10 +28,18 @@
 # or NickServ LIST, INFO and DROP), and owners can delete their own (NickServ
 # DROP with the password).
 #
-# The agent is a virtual user (SaslServ by default) with umode +S. Clients on
-# this server talk to it directly. Clients on other servers reach it the usual
-# way, through SASL messages over JELP or TS6 (ENCAP SASL), so a charybdis or
-# solanum server linked to juno can use it just like it would use Atheme.
+# Account is meant to be loaded on every juno server. Each one keeps its own
+# copy of the accounts, and Account::JELP keeps the copies in sync, the way
+# Ban::JELP does for bans. Every server then serves its own clients, and
+# accounts keep working on both sides of a netsplit. Account data only goes
+# over links that use TLS, unless the connect block has
+# unsafe_plaintext_accounts.
+#
+# The agent is a virtual user (SaslServ by default) with umode +S, and so is
+# NickServ. Every server running Account has its own, and they exist only on
+# that server as far as other juno servers are concerned (fake_local). TS6
+# servers do see them, and reach them with ENCAP SASL, so a charybdis or
+# solanum server linked to juno can use them just like it would use Atheme.
 #
 package M::Account;
 
@@ -44,7 +52,7 @@ use IO::Async::Function;
 use Digest::SHA qw(hmac_sha256_hex);
 use Scalar::Util qw(weaken);
 use POSIX qw(strftime);
-use utils qw(conf broadcast notice ref_to_list irc_match);
+use utils qw(conf broadcast notice gnotice ref_to_list irc_match);
 
 our ($api, $mod, $pool, $conf, $me);
 
@@ -94,8 +102,12 @@ my @password_format = (
     email   => 'TEXT',                  # email given at registration, if any
     added   => 'INTEGER',               # UNIX time registered
     changed => 'INTEGER',               # UNIX time the password last changed
-    ip      => 'TEXT'                   # IP registered from, if registered here
+    ip      => 'TEXT',                  # IP registered from
+    modified => 'INTEGER',              # UNIX time anything about it changed
+    origin  => 'TEXT'                   # server it was registered on
 );
+# a row without a hash is an account that only has certificates, or one from
+# the directory that's known here. either way, it's a record that is synced.
 
 # Evented::Database deleted account table format. a name stays here until
 # it's registered again or someone logs in to it through the directory.
@@ -146,8 +158,13 @@ sub init {
         [ account_show        => '%s looked up account %s'                  ],
         [ account_delete      => '%s deleted account %s (%d logged out)'    ],
         [ account_delete_fail => '%s gave the wrong password to delete account %s' ],
-        [ account_directory   => 'Account %s: %s'                           ]
+        [ account_directory   => 'Account %s: %s'                           ],
+        [ account_no_sync     => 'Not sharing accounts with %s: the link does not use TLS' ],
+        [ account_conflict    => 'Account %s was registered on %s and on %s during a split; the one from %s wins' ]
     );
+
+    # accounts are kept in sync with other servers over JELP.
+    $mod->add_companion_submodule('JELP::Base', 'JELP');
 
     # the worker which talks to the identity provider and hashes passwords.
     # it runs in its own process so a slow LDAP server, token endpoint or
@@ -279,7 +296,8 @@ sub create_agent {
         ident => 'SaslServ',
         cloak => $me->name,
         real  => 'SASL authentication agent',
-        modes => [ 'service' ]
+        modes => [ 'service' ],
+        fake_local => 1
     ) or return;
     $agent->{account_agent} = 1;
     $agent->set_mode('service');
@@ -375,7 +393,11 @@ sub succeed {
     D("SASL $$s{mech} login for $$s{uid} as $act_name");
 
     # a deleted account that's still in the directory. it's in use again.
-    $deleted->rows(account => $act_name)->delete;
+    # a record newer than the deletion tells the other servers so.
+    if (defined(my $when = deleted_at($act_name))) {
+        $deleted->rows(account => $act_name)->delete;
+        touch_record($act_name, $when);
+    }
 
     # local client
     if (my $conn = $s->{conn}) {
@@ -1001,6 +1023,203 @@ sub _introspect {
     return (1, $claims);
 }
 
+###############
+### RECORDS ###
+################################################################################
+
+# An account record is everything about one account that's synced with other
+# servers: its row in account_passwords, and its certificates.
+#
+#   account     the name
+#   hash        password hash, or undef
+#   email       email address, or undef
+#   added       UNIX time registered (or first known here)
+#   changed     UNIX time the password last changed
+#   ip          IP registered from, or undef
+#   modified    UNIX time anything about it changed
+#   origin      server it was registered on
+#   certfps     [ [ fingerprint, time added ], ... ]
+#
+my @record_keys = qw(hash email added changed ip modified origin);
+
+# true if the account has a record here.
+sub has_record {
+    my $act_name = lc shift;
+    return $passwords->rows(account => $act_name)->count;
+}
+
+# the names of all accounts with records here.
+sub record_names {
+    my %names = map { lc $_ => 1 }
+        $passwords->rows->select('account'),
+        $table->rows->select('account');
+    return sort keys %names;
+}
+
+# all deletions: [ name, time, by ], ...
+sub all_deleted {
+    return map [ lc $_->{account}, $_->{deleted}, $_->{by} ],
+        $deleted->rows->select_hash;
+}
+
+sub get_record {
+    my $act_name = lc shift;
+    my %row = $passwords->row(account => $act_name)->select_hash;
+    my @certs = $table->rows(account => $act_name)->select_hash;
+    return if !%row && !@certs;
+    my %rec = (account => $act_name, map { $_ => $row{$_} } @record_keys);
+    ($rec{added}) = sort { $a <=> $b } map $_->{added} // 0, @certs
+        if !defined $rec{added};
+    $rec{added} //= 0;
+    $rec{modified} //= $rec{changed} // $rec{added};
+    $rec{certfps} = [ map [ lc $_->{certfp}, $_->{added} ], @certs ];
+    return \%rec;
+}
+
+# replace an account's record with this one.
+sub save_record {
+    my $rec = shift;
+    my $act_name = lc $rec->{account};
+    $passwords->rows(account => $act_name)->delete;
+    $table->rows(account => $act_name)->delete;
+    $passwords->insert(account => $act_name,
+        map { $_ => $rec->{$_} } @record_keys);
+    $table->insert(certfp => $_->[0], account => $act_name, added => $_->[1])
+        foreach @{ $rec->{certfps} || [] };
+    return 1;
+}
+
+# something about an account changed here. its record gets a newer modified
+# time, which is always later than the last one (and than $after, if given)
+# so that the other servers take it, and goes to them.
+sub touch_record {
+    my ($act_name, $after) = (lc shift, shift);
+    my $rec = get_record($act_name) || {
+        account => $act_name,
+        added   => time,
+        origin  => $me->name
+    };
+    my $old = $rec->{modified} // 0;
+    $old = $after if defined $after && $after > $old;
+    $rec->{modified} = time > $old ? time : $old + 1;
+    save_record($rec);
+    share_record($act_name);
+}
+
+# send a record to the other servers.
+sub share_record {
+    my $rec = get_record(shift) or return;
+    broadcast(acctinfo => $rec);
+}
+
+# send a deletion to the other servers.
+sub share_delete {
+    my $act_name = lc shift;
+    my ($when, $by) = $deleted->row(account => $act_name)
+        ->select('deleted', 'by');
+    return if !defined $when;
+    broadcast(acctdel => $act_name, $when, $by);
+}
+
+# the time an account was deleted, if it was.
+sub deleted_at {
+    my ($when) = $deleted->rows(account => lc shift)->select('deleted');
+    return $when;
+}
+
+# delete an account's record, keeping when and by whom.
+sub apply_delete {
+    my ($act_name, $when, $by) = @_;
+    $act_name = lc $act_name;
+    $passwords->rows(account => $act_name)->delete;
+    $table->rows(account => $act_name)->delete;
+    $deleted->rows(account => $act_name)->delete;
+    $deleted->insert(account => $act_name, deleted => $when, by => $by);
+    return 1;
+}
+
+# true if two records of the same name are the same registration: they were
+# added at the same time on the same server.
+sub same_registration {
+    my ($a, $b) = @_;
+    return $a->{added} == $b->{added} &&
+        lc($a->{origin} // '') eq lc($b->{origin} // '');
+}
+
+# a record from another server. returns true if it was taken.
+#
+# the same registration is decided by which changed last. two registrations
+# of a name, made on either side of a split, are decided by which is older,
+# then by the name of the server each came from. a deletion wins over a
+# record that hasn't changed since.
+#
+sub merge_record {
+    my $new = shift;
+    my $act_name = $new->{account} = lc $new->{account};
+
+    # we have a deletion at least as new as it.
+    my $when = deleted_at($act_name);
+    return if defined $when && $when >= $new->{modified};
+
+    # we have the same registration, changed as recently.
+    my $old = get_record($act_name);
+    if ($old && same_registration($old, $new)) {
+        return if $old->{modified} >= $new->{modified};
+    }
+
+    # two different registrations of the same name.
+    elsif ($old) {
+        my $new_wins = $new->{added} < $old->{added} || (
+            $new->{added} == $old->{added} &&
+            lc($new->{origin} // '') lt lc($old->{origin} // '')
+        );
+        my $winner = $new_wins ? $new : $old;
+        notice(account_conflict => $act_name,
+            $old->{origin} // 'unknown', $new->{origin} // 'unknown',
+            $winner->{origin} // 'unknown');
+        return if !$new_wins;
+
+        # anyone here who logged in to the losing one is logged out.
+        foreach my $user (grep $_->is_local, logged_in_users($act_name)) {
+            $user->server_notice(account => "Account \2$act_name\2 was ".
+                'also registered elsewhere during a netsplit, earlier. '.
+                'You have been logged out of it');
+            $user->do_logout;
+        }
+    }
+
+    save_record($new);
+    $deleted->rows(account => $act_name)->delete;
+    return 1;
+}
+
+# a deletion from another server. returns true if it was taken.
+sub merge_delete {
+    my ($act_name, $when, $by) = @_;
+    $act_name = lc $act_name;
+
+    # we have a newer record, or this deletion already.
+    my $old = get_record($act_name);
+    return if $old && $old->{modified} > $when;
+    my $had = deleted_at($act_name);
+    return if !$old && defined $had && $had >= $when;
+
+    # the account goes, and anyone here logged in to it is logged out.
+    apply_delete($act_name, $when, $by);
+    $_->do_logout foreach grep $_->is_local, logged_in_users($act_name);
+    L("Account $act_name was deleted by $by");
+    return 1;
+}
+
+# true if account data may go over a link. it has to use TLS, unless the
+# connect block says plaintext is fine with unsafe_plaintext_accounts.
+sub may_sync {
+    my $server = shift or return;
+    my $conn = $server->conn;
+    return 1 if $conn && $conn->{ssl};
+    return conf([ 'connect', $server->name ], 'unsafe_plaintext_accounts');
+}
+
 ##############
 ### CERTFP ###
 ################################################################################
@@ -1041,6 +1260,7 @@ sub ucmd_certfp {
             return;
         }
         $table->insert(certfp => $fp, account => $act, added => time);
+        touch_record($act);
         $user->server_notice(certfp => "Added $fp to $act");
         return 1;
     }
@@ -1052,6 +1272,7 @@ sub ucmd_certfp {
             return;
         }
         $rows->delete;
+        touch_record($act);
         $user->server_notice(certfp => "Removed $fp from $act");
         return 1;
     }
@@ -1109,11 +1330,11 @@ sub is_reserved {
     return irc_match($act_name, grep { defined && length } @names);
 }
 
-# true if the account is known here: a local password, a certificate, or
-# someone logged in to it right now.
+# true if the account is known here: a record (a password or certificates,
+# from any server), or someone logged in to it right now.
 sub account_exists {
     my $act_name = shift;
-    return 1 if defined local_hash($act_name);
+    return 1 if has_record($act_name);
     return 1 if $table->rows(account => $act_name)->count;
     return scalar logged_in_users($act_name);
 }
@@ -1147,15 +1368,17 @@ sub hook_options {
     };
 }
 
-# true if this IP may register another account now.
+# true if this IP may register another account now. that counts accounts
+# registered from it on any server, since registrations are synced with the
+# address they came from, plus those still underway here.
 sub ip_may_register {
     my $ip = shift;
     my $max = aconf('register_per_ip') // 3;
     my $since = time - (aconf('register_interval') // 3600);
-    my $times = $registered_by{$ip} ||= [];
-    @$times = grep { $_ > $since } @$times;
-    delete $registered_by{$ip} if !@$times;
-    return @$times < $max;
+    my $done = grep { ($_ // 0) > $since }
+        $passwords->rows(ip => $ip)->select('added');
+    my $underway = scalar @{ $registered_by{$ip} || [] };
+    return $done + $underway < $max;
 }
 
 # Register an account for a local connection.
@@ -1260,15 +1483,19 @@ sub register_account {
         delete $conn->{account_registering} if $conn;
         my $gone = !$conn || $conn->{goodbye};
 
-        # it didn't work out. it doesn't count toward the IP limit.
+        # it's no longer underway. if it worked, its record counts toward
+        # the IP limit from now on.
+        my $times = $registered_by{$ip} || [];
+        my ($i) = grep { $times->[$_] == $when } 0 .. $#$times;
+        splice @$times, $i, 1 if defined $i;
+        delete $registered_by{$ip} if !@$times;
+
+        # it didn't work out.
         if ($err || !$ok || account_exists($act_name)) {
             my $code = $err ? 'TEMPORARILY_UNAVAILABLE' :
                 !$ok ? $code_or_hash : 'ACCOUNT_EXISTS';
             L("Registration of $act_name failed: $code".
                 ($why ? " ($why)" : ''));
-            my $times = $registered_by{$ip} || [];
-            my ($i) = grep { $times->[$_] == $when } 0 .. $#$times;
-            splice @$times, $i, 1 if defined $i;
             return if $gone;
             return $reply->($code, $act_name, length $message ? $message :
                 $code eq 'ACCOUNT_EXISTS'  ? 'That account already exists' :
@@ -1281,14 +1508,17 @@ sub register_account {
         # it's ours. it's kept even if the client left in the meantime,
         # since the hook may have already created it elsewhere.
         $passwords->insert(
-            account => $act_name,
-            hash    => $code_or_hash,
-            email   => $info->{email},
-            added   => time,
-            changed => time,
-            ip      => $ip
+            account  => $act_name,
+            hash     => $code_or_hash,
+            email    => $info->{email},
+            added    => time,
+            changed  => time,
+            ip       => $ip,
+            modified => time,
+            origin   => $me->name
         );
         $deleted->rows(account => $act_name)->delete;
+        share_record($act_name);
         L("Registered account $act_name from $ip");
         return if $gone;
 
@@ -1416,7 +1646,10 @@ sub list_accounts {
     notice(account_list => $user->notice_info, $mask);
 
     my %acts;
-    $acts{ lc $_ }{password}++ for $passwords->rows->select('account');
+    foreach my $row ($passwords->rows->select_hash) {
+        my $act = $acts{ lc $row->{account} } ||= {};
+        $act->{password}++ if defined $row->{hash};
+    }
     $acts{ lc $_ }{certs}++    for $table->rows->select('account');
     $acts{ lc $_->{account}{name} }{online}++
         for grep { $_->{account} } $pool->all_users;
@@ -1468,17 +1701,19 @@ sub show_account {
 
     # the account's own details, then the directory, then the network.
     my @before = ("Account \2$act_name\2");
+    my $on = length $pw{origin} ? " on $pw{origin}" : '';
     if (%pw && length $pw{ip}) {
-        push @before, 'Registered: '.fmt_time($pw{added})." from $pw{ip}";
+        push @before, 'Registered: '.fmt_time($pw{added})." from $pw{ip}$on";
     }
-    elsif (%pw) {
-        push @before, 'Local password since: '.fmt_time($pw{added});
+    elsif (defined $pw{hash}) {
+        push @before, 'Local password since: '.fmt_time($pw{added}).$on;
     }
     else {
         push @before, 'Local password: none';
     }
     push @before, 'Password changed: '.fmt_time($pw{changed})
-        if %pw && $pw{changed} && $pw{changed} != ($pw{added} // 0);
+        if defined $pw{hash} && $pw{changed} &&
+        $pw{changed} != ($pw{added} // 0);
     push @before, 'Email: '.(length $pw{email} ? $pw{email} : 'none');
     push @before, 'Certificates: '.(@certs ? scalar @certs : 'none');
     push @before, "Certificate: $$_{certfp}, added ".fmt_time($_->{added})
@@ -1515,29 +1750,27 @@ sub show_account {
 # is asked to remove it from the directory too.
 sub delete_account {
     my ($user, $act_name, $say) = @_;
-    my $had_password = defined local_hash($act_name);
-    my $certs = $table->rows(account => $act_name)->count;
+    my $record = get_record($act_name);
     my @users = logged_in_users($act_name);
-    if (!$had_password && !$certs && !@users) {
+    if (!$record && !@users) {
         $say->("No account \2$act_name\2 is known here");
         return;
     }
 
-    # it goes here, and everyone logged in to it is logged out. servers that
-    # are split now are dealt with when they come back (on_end_burst).
-    $passwords->rows(account => $act_name)->delete;
-    $table->rows(account => $act_name)->delete;
-    $deleted->rows(account => $act_name)->delete;
-    $deleted->insert(
-        account => $act_name,
-        deleted => time,
-        by      => $user->notice_info." on $$user{server}{name}"
-    );
+    # it goes here and on the other servers, and everyone logged in to it is
+    # logged out. servers that are split now are dealt with when they come
+    # back (on_end_burst). the deletion has to be newer than the record for
+    # the other servers to take it.
+    my $when = time;
+    $when = $record->{modified} if $record && $record->{modified} > $when;
+    my $by = $user->notice_info." on $$user{server}{name}";
     $_->do_logout foreach @users;
+    apply_delete($act_name, $when, $by);
+    share_delete($act_name);
     $markers->rows(account => $act_name)->delete;
     M::ReadMarker::forget_account($act_name)
         if defined &M::ReadMarker::forget_account;
-    notice(account_delete => $user->notice_info, $act_name, scalar @users);
+    gnotice(account_delete => $user->notice_info, $act_name, scalar @users);
     $say->("Account \2$act_name\2 deleted; ".scalar(@users).
         ' client'.(@users == 1 ? '' : 's').' logged out');
 
@@ -1676,7 +1909,8 @@ sub create_nickserv {
         ident => 'NickServ',
         cloak => $me->name,
         real  => 'Account services',
-        modes => [ 'service' ]
+        modes => [ 'service' ],
+        fake_local => 1
     ) or return;
     $nickserv->{account_nickserv} = 1;
     $nickserv->set_mode('service');
@@ -1737,15 +1971,16 @@ sub on_nickserv_privmsg {
                     force => 1) if $weak;
                 return;
             }
-            if (defined local_hash($act)) {
+            if (has_record($act)) {
                 $passwords->rows(account => $act)->update(
                     hash => $hash, changed => time
                 );
             }
             else {
                 $passwords->insert(account => $act, hash => $hash,
-                    added => time, changed => time);
+                    added => time, changed => time, origin => $me->name);
             }
+            touch_record($act);
             L("Local password for $act changed");
             $weak->do_privmsgnotice(notice => $ns,
                 "The password for \2$act\2 has been changed",

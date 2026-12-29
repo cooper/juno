@@ -782,6 +782,14 @@ client protocol.
 
             #auto_timer = 30
 
+        # UNSAFE. With Account loaded, accounts (including password hashes,
+        # emails and addresses) are only synced over links that use TLS.
+        # This sends and accepts them over this link in plain text anyway.
+        # Only for links that can't be snooped on, like two servers on the
+        # same host. It has to be on in the connect blocks on both sides.
+
+            #unsafe_plaintext_accounts = on
+
 ## IRC operators
 
 `[oper]` blocks are named by the oper name used with the `OPER` command.
