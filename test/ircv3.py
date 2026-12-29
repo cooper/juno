@@ -1794,6 +1794,18 @@ def invite_with_space_in_channel_name_rejected():
         f'{t.nick} joined invite-only {ch}: {lt}'
 
 @test
+def kick_user_not_in_channel_441_order():
+    # ERR_USERNOTINCHANNEL is <nick> <channel>, as it is for MODE +o
+    op = client('ko', A, caps=[])
+    t = client('kt', A, caps=[])
+    ch = f'#ko{next(_n)}'
+    join(ch, op)
+    op.send(f'KICK {ch} {t.nick} :bye')
+    l = find(drain(op)[0], lambda l: cmd_of(l) == '441')
+    assert l and params_of(l[0])[:3] == [op.nick, t.nick, ch], \
+        f'bad ERR_USERNOTINCHANNEL: {l}'
+
+@test
 def bad_channel_names_from_jelp_ignored():
     # names from servers get the same character check (but not the local
     # limits). a message with a bad one is ignored with a warning, and the
