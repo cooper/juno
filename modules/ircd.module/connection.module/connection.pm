@@ -825,6 +825,20 @@ sub account_required {
         $class{require_account} : conf('users', 'require_account');
 }
 
+# true if every user must log in to connect, whatever their class. this is
+# for draft/ACCOUNTREQUIRED before registration, when the class isn't known
+# yet. if any class lets users in without an account, the token is left out
+# until registration; the spec allows that, as the FAIL still tells clients.
+sub account_required_for_all {
+    conf('users', 'require_account') or return;
+    foreach my $class ($conf->names_of_block('class')) {
+        my %class = class_conf($class);
+        next if $class{requires_oper};
+        return if exists $class{require_account} && !$class{require_account};
+    }
+    return 1;
+}
+
 # fetch flags for a class
 # connection::class_flags($class, $type)
 sub class_flags {

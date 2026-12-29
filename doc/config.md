@@ -461,7 +461,10 @@ it applies to see `draft/ACCOUNTREQUIRED` in `RPL_ISUPPORT`, as described in the
 [account-registration](https://ircv3.net/specs/extensions/account-registration)
 spec. A [user class](#user-classes) can set `require_account` too, which wins
 over this one either way: `off` lets users matching the class connect without
-an account, and `on` requires one only of them. Logging in needs a SASL agent:
+an account, and `on` requires one only of them. Clients with
+`draft/extended-isupport` can see the token before registering too, but only
+while no class sets `require_account = off` (the class isn't known until
+registration). Logging in needs a SASL agent:
 the [Account](modules.md#account) module or services.
 
 `client_tag_deny` lists [client-only message tags](ircv3.md) which aren't

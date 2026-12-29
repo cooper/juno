@@ -52,9 +52,11 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   is in `RPL_ISUPPORT` for users who had to log in to connect, with
   `[ users ] require_account` (see [User options](config.md#user-options)).
   A client that ends registration without logging in gets
-  `FAIL * ACCOUNT_REQUIRED` and is disconnected. juno doesn't support
-  extended-isupport, so clients only see the token once connected; before
-  that, the `FAIL` is what tells them.
+  `FAIL * ACCOUNT_REQUIRED` and is disconnected. With
+  `draft/extended-isupport`, clients can see the token before registering by
+  sending `ISUPPORT`, but only if no user class sets `require_account = off`,
+  since the class isn't known until registration. When one does, the token
+  waits for registration, and the `FAIL` is what tells a client before that.
 * Client tag data is limited to 4094 bytes. A line with more is rejected with
   `ERR_INPUTTOOLONG` (417). The tag data doesn't count toward the `bytes_line`
   limit of the connection class.

@@ -3645,6 +3645,17 @@ def account_registration_follows_rehash():
 def isupport_has(lines, token):
     return find(numerics(lines, '005'), lambda l: token in strip_tags(l).split())
 
+# draft/ACCOUNTREQUIRED in ISUPPORT before registration, with extended-isupport
+def account_required_prereg(port):
+    s = raw(port)
+    s.sendall(f'CAP LS 302\r\nCAP REQ :{EI}\r\n'.encode())
+    raw_read(s, 0.8)
+    s.sendall(b'ISUPPORT\r\n')
+    ls = raw_read(s, 1)
+    s.close()
+    assert numerics(ls, '005'), f'no 005 before registration: {ls}'
+    return bool(isupport_has(ls, 'draft/ACCOUNTREQUIRED'))
+
 @test
 def account_required_to_connect():
     # with [ users ] require_account on, only clients that log in (SASL or
@@ -3661,9 +3672,14 @@ def account_required_to_connect():
     assert numerics(ls, '381'), 'carol is not an oper'
     assert not isupport_has(ls, 'draft/ACCOUNTREQUIRED'), \
         f'token advertised while off: {numerics(ls, "005")}'
+    assert not account_required_prereg(C_PORT), 'token advertised while off'
     rehash = lambda text: c_rehash(oper, text)
     try:
         rehash(required)
+
+        # with extended-isupport, clients can see it before registering
+        assert account_required_prereg(C_PORT), \
+            'no draft/ACCOUNTREQUIRED before registration'
 
         # no CAP at all: a notice, and gone
         s = raw(C_PORT)
@@ -3708,6 +3724,11 @@ def account_required_to_connect():
         c = client('an', C_PORT)
         assert not isupport_has(c.log, 'draft/ACCOUNTREQUIRED'), \
             'token advertised to a user who needed no account'
+
+        # the class isn't known before registration, so with any class that
+        # lets users in without an account, the token waits for registration
+        assert not account_required_prereg(C_PORT), \
+            'token advertised before registration with an exempt class'
     finally:
         rehash(original)
     c = client('ao', C_PORT)    # would time out waiting for 001 if still on
