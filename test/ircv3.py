@@ -1652,6 +1652,25 @@ def topics_are_bursted():
     finally:
         f.close()
 
+# TOPIC #channel : clears the topic, here and on the other server
+@test
+def topic_can_be_cleared():
+    a = client('tc', A, caps=[])
+    b = client('tc', B, caps=[])
+    ch = f'#tc{next(_n)}'
+    join(ch, a, b)
+    a.send(f'TOPIC {ch} :soon gone')
+    for c in (a, b):
+        c.wait(f' TOPIC {ch} :soon gone')
+    a.send(f'TOPIC {ch} :')
+    for c in (a, b):
+        l = c.wait(f' TOPIC {ch} ')
+        assert params_of(l)[-1] == '', f'{c.nick}: not cleared: {l}'
+    for c in (a, b):
+        c.send(f'TOPIC {ch}')
+        l = c.wait(f' {ch} ')
+        assert cmd_of(l) == '331', f'{c.nick}: topic still set: {l}'
+
 # --- channel names ---
 
 # the RPL_LIST lines a client gets
@@ -1792,6 +1811,18 @@ def invite_with_space_in_channel_name_rejected():
     lt = drain(t)[0]
     assert not find(lt, lambda l: cmd_of(l) == 'JOIN'), \
         f'{t.nick} joined invite-only {ch}: {lt}'
+
+@test
+def kick_user_not_in_channel_441_order():
+    # ERR_USERNOTINCHANNEL is <nick> <channel>, as it is for MODE +o
+    op = client('ko', A, caps=[])
+    t = client('kt', A, caps=[])
+    ch = f'#ko{next(_n)}'
+    join(ch, op)
+    op.send(f'KICK {ch} {t.nick} :bye')
+    l = find(drain(op)[0], lambda l: cmd_of(l) == '441')
+    assert l and params_of(l[0])[:3] == [op.nick, t.nick, ch], \
+        f'bad ERR_USERNOTINCHANNEL: {l}'
 
 @test
 def bad_channel_names_from_jelp_ignored():
@@ -2578,6 +2609,26 @@ def channel_keys_match_channels_in_order():
                 got[p[0] if cmd_of(l) == 'JOIN' else p[1]] = cmd_of(l)
     assert got == {a: 'JOIN', b: 'JOIN', c: 'JOIN'}, \
         f'want all three joined, got {got}'
+
+# --- invite only (+i) ---
+
+@test
+def invite_only_refuses_uninvited():
+    op = client('io', A, caps=[])
+    u = client('iu', A, caps=[])
+    ch = '#io' + str(next(_n))
+    join(ch, op)
+    op.send(f'MODE {ch} +i')
+    op.wait(f'MODE {ch} +i')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '472', '473'))
+    assert l and cmd_of(l) == '473', \
+        f'want ERR_INVITEONLYCHAN (473), got {l}'
+    op.send(f'INVITE {u.nick} {ch}')
+    u.wait(' INVITE ')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '473'))
+    assert l and cmd_of(l) == 'JOIN', f'invited user refused: {l}'
 
 # --- wildcard masks ---
 
@@ -4727,6 +4778,22 @@ def limit_rejects_nan():
     v.send(f'JOIN {ch}')
     l = wait_for(v, lambda l: ' 366 ' in l or ' 471 ' in l)
     assert l and ' 471 ' in l, f'joined a full channel: {l}'
+
+@test
+def ison_space_separated_trailing():
+    a = client('ia')
+    b = client('ib', B)
+    drain(a, b)
+    missing = nick('nobody')
+
+    # nicks as separate parameters, and space-separated in the trailing one
+    for line in (f'ISON {a.nick} {b.nick} {missing}',
+                 f'ISON :{a.nick} {b.nick} {missing}',
+                 f'ISON {a.nick} :{b.nick}  {missing}'):
+        a.send(line)
+        l = wait_for(a, lambda l: cmd_of(l) == '303')
+        assert l, f'no 303 for {line}'
+        assert sorted(params_of(l)[-1].split()) == sorted([a.nick, b.nick]), l
 
 # RFC 2812 3.6.8: each reply is <nick>['*']'='<'+'|'-'><user>@<host>,
 # with no nick! before the user@host

@@ -881,8 +881,9 @@ sub ison {
     my ($user, $event, @args) = @_;
     my @found;
 
-    # for each nick, lookup and add if exists.
-    foreach my $nick (@args) {
+    # for each nick, lookup and add if exists. the nicks can be separate
+    # parameters or space-separated in one (ISON :nick1 nick2).
+    foreach my $nick (map { split ' ' } @args) {
         my $user = $pool->lookup_user_nick(col($nick));
         push @found, $user->{nick} if $user;
     }
@@ -1261,8 +1262,8 @@ sub who_query {
 sub topic {
     my ($user, $event, $channel, $new_topic) = @_;
 
-    # setting topic.
-    if (length $new_topic) {
+    # setting topic. an empty topic (TOPIC #channel :) clears it.
+    if (defined $new_topic) {
         my $can = (!$channel->is_mode('protect_topic')) ?
             1 : $channel->user_has_basic_status($user);
 
@@ -1451,7 +1452,7 @@ sub kick {
 
     # target user is not in channel.
     if (!$channel->has_user($t_user)) {
-        $user->numeric(ERR_USERNOTINCHANNEL => $channel->name, $t_user->{nick});
+        $user->numeric(ERR_USERNOTINCHANNEL => $t_user->{nick}, $channel->name);
         return;
     }
 
