@@ -2554,6 +2554,31 @@ def channel_key_refuses_wrong_key():
     l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475'))
     assert l and cmd_of(l) == 'JOIN', f'right key refused: {l}'
 
+@test
+def channel_keys_match_channels_in_order():
+    # JOIN #a,#b,#c keyA,keyB: each key goes with the channel in the same
+    # position, and a channel past the end of the key list gets no key.
+    op = client('kmo', A)
+    u = client('kmu', A)
+    a, b, c = (f'#keys{next(_n)}' for _ in range(3))
+    join(a, op)
+    join(b, op)
+    join(c, op)
+    op.send(f'MODE {a} +k alpha')
+    op.wait(f'MODE {a} +k ')
+    op.send(f'MODE {b} +k beta')
+    op.wait(f'MODE {b} +k ')
+    u.send(f'JOIN {a},{b},{c} alpha,beta')
+    got = {}
+    end = time.time() + 5
+    while len(got) < 3 and time.time() < end:
+        for l in u.read(0.3):
+            if cmd_of(l) in ('JOIN', '475'):
+                p = params_of(l)
+                got[p[0] if cmd_of(l) == 'JOIN' else p[1]] = cmd_of(l)
+    assert got == {a: 'JOIN', b: 'JOIN', c: 'JOIN'}, \
+        f'want all three joined, got {got}'
+
 # --- wildcard masks ---
 
 @test
