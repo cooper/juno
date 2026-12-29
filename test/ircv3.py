@@ -2361,6 +2361,25 @@ def can_join(c, ch):
     raise Exception(f'{c.nick}: no JOIN or 474 for {ch}; '
                     f'log tail: {c.log[-10:]}')
 
+# --- channel key (+k) ---
+
+@test
+def channel_key_refuses_wrong_key():
+    op = client('ko', A)
+    u = client('ku', A)
+    ch = f'#key{next(_n)}'
+    join(ch, op)
+    op.send(f'MODE {ch} +k sesame')
+    op.wait(f'MODE {ch} +k ')
+    for key in ('', ' wrong'):
+        u.send(f'JOIN {ch}{key}')
+        l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475', '481'))
+        assert l and cmd_of(l) == '475', \
+            f'JOIN {ch}{key}: want ERR_BADCHANNELKEY (475), got {l}'
+    u.send(f'JOIN {ch} sesame')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475'))
+    assert l and cmd_of(l) == 'JOIN', f'right key refused: {l}'
+
 # --- wildcard masks ---
 
 @test
