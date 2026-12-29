@@ -134,6 +134,10 @@
     nickserv = 'NickServ'       # nickname of nick service. used by TS6 module
     saslserv = 'SaslServ'       # nickname of SASL service. used by SASL module
 
+    # services that aren't linked straight to this server with ircd = 'atheme'
+    # or 'pylink' (say, atheme behind charybdis). * and ? work.
+    #servers = [ 'services.example.net' ]
+
 # Accounts: with the Account module, juno is its own SASL agent and checks
 # accounts against an identity provider. See doc/config.md#accounts.
 
