@@ -988,6 +988,21 @@ def monitor_skips_empty_targets():
     assert sorted(got) == sorted([t1.lower(), t2.lower()]), lst
 
 @test
+def info_and_lusers_numerics():
+    c = client('in', A, caps=[])
+    c.send('INFO')
+    lines = c.read(1.5)
+    info = find(lines, lambda l: cmd_of(l) in ('371', '372'))
+    assert info and all(cmd_of(l) == '371' for l in info), \
+        f'INFO lines should be RPL_INFO (371), not RPL_MOTD (372): {info[:3]}'
+    end = find(lines, lambda l: cmd_of(l) == '374')
+    assert end and params_of(end[0])[1:] == ['End of INFO list'], end
+    c.send('LUSERS')
+    me = find(c.read(1), lambda l: cmd_of(l) == '255')
+    assert me and len(params_of(me[0])) == 2 \
+        and params_of(me[0])[1].startswith('I have '), me
+
+@test
 def monitor_quit_is_offline_and_remove_is_per_user():
     tn = nick('mq')
     w1 = client('mw', A, caps=[])
