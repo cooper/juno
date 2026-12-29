@@ -32,16 +32,16 @@ trap finish EXIT
 trap 'exit 1' INT TERM
 
 # free ports: a client and a server port for each server, a TS6 port and a
-# TLS client port; then c.test's client, server and TS6 ports, and the fake
-# LDAP server and token endpoint that its accounts are checked against; then
-# d.test's client, server and TLS ports and its fake registration hook; then
-# e.test's client and server ports
+# TLS client port; then c.test's client, server, TS6 and TLS ports, and the
+# fake LDAP server and token endpoint that its accounts are checked against;
+# then d.test's client, server and TLS ports and its fake registration hook;
+# then e.test's client and server ports
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
-    C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
+    C_CLIENT C_SERVER C_TS6 C_SSL LDAP_PORT OAUTH_PORT \
     D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(17)]
+socks = [socket.socket() for _ in range(18)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -50,6 +50,7 @@ EOF
 # the TLS port needs IO::Async::SSL and certificates: one for the server, and
 # a client certificate for SASL EXTERNAL. without them, those tests are skipped.
 A_LISTEN="ts6port = [ $A_TS6 ]"
+C_LISTEN="ts6port = [ $C_TS6 ]"
 D_LISTEN=
 if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     mkdir -p "$WORK/ssl"
@@ -59,9 +60,11 @@ if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     done
     A_LISTEN="$A_LISTEN
     sslport = [ $A_SSL ]"
+    C_LISTEN="$C_LISTEN
+    sslport = [ $C_SSL ]"
     D_LISTEN="sslport = [ $D_SSL ]"
     export JUNO_TEST_A_SSL="$A_SSL" JUNO_TEST_SSL_DIR="$WORK/ssl"
-    export JUNO_TEST_D_SSL="$D_SSL"
+    export JUNO_TEST_C_SSL="$C_SSL" JUNO_TEST_D_SSL="$D_SSL"
 fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
@@ -122,6 +125,8 @@ setup() {
 [ services ]
     nickserv = 'NickServ'
     saslserv = 'SaslServ'
+    saslserv_plain_tls_only = off       # most tests speak plaintext,
+    saslserv_ip_failures    = 1000      # and all of them from 127.0.0.1
 [ listen: 127.0.0.1 ]
     port = [ $3, $4 ]
     $8
@@ -182,7 +187,7 @@ setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
 # checking accounts against fake identity provider endpoints run by the tests.
 # it also keeps permanent channels, which a test restarts it to check.
 # e.test, below, links to it.
-setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "ts6port = [ $C_TS6 ]" 'Account
+setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "$C_LISTEN" 'Account
     Channel::Permanent' \
 "[ accounts ]
     ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'

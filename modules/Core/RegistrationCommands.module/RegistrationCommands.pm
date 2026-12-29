@@ -104,8 +104,10 @@ sub cap_ls {
 
     # add values when present
     if ($version >= 302) {
+        my $cap_value = M::Base::Capabilities->can('cap_value');
         @flags = map {
             my $value = $pool->has_cap($_)->{value};
+            $value = $cap_value->($conn, $_, $value) if $cap_value;
             length $value ? "$_=$value" : $_;
         } @flags;
     }
