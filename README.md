@@ -117,7 +117,7 @@ the port(s) on which to listen for secure connections. If you're setting up
 on more port(s) using the format: `<protocol name>sslport`; e.g. `ts6sslport`.
 
 For web clients, `wssslport` listens for WebSocket connections over TLS
-(`wss://`) with the same certificate. See [WebSocket](doc/config.md#websocket)
+(`wss://`) with the same certificate, when the `WebSocket` module is loaded. See [WebSocket](doc/config.md#websocket)
 for that and the list of web pages allowed to connect, and
 [Proxies](doc/config.md#proxies) if it's behind Cloudflare Tunnel, nginx or
 another proxy.

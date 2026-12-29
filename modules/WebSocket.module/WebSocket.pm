@@ -1,21 +1,20 @@
 # Copyright (c) 2026, Mitchell Cooper
 #
-# @name:            "ircd::connection::websocket"
-# @package:         "connection::websocket"
+# @name:            "WebSocket"
+# @package:         "M::WebSocket"
 # @description:     "IRCv3 WebSocket transport for client connections"
-# @version:         ircd->VERSION
-#
-# @no_bless
-# @preserve_sym
 #
 # @author.name:     "Mitchell Cooper"
 # @author.website:  "https://github.com/cooper"
 #
-package connection::websocket;
+package M::WebSocket;
 
 # Client connections on wsport and wssslport listeners speak WebSocket
 # (RFC 6455) instead of raw IRC. Each WebSocket message is one IRC line with no
 # CRLF, as in https://ircv3.net/specs/extensions/websocket
+#
+# This adds the ws transport to %connection::transports, which the listeners
+# and the connections' reading and sending go through.
 #
 # The connection keeps its state in $conn->{websocket}:
 #
@@ -53,8 +52,39 @@ my ($OP_CONT, $OP_TEXT, $OP_BINARY, $OP_CLOSE, $OP_PING, $OP_PONG) =
 # the subprotocols. both are always offered; the client's order is respected.
 my %subprotocols = ('binary.ircv3.net' => 0, 'text.ircv3.net' => 1);
 
-# new state for a connection on a WebSocket listener
-sub new_state { { buffer => '', pending => [] } }
+sub init {
+    $connection::transports{ws} = {
+        start           => \&start,
+        receive         => \&receive,
+        send_line       => \&send_line,
+        close           => sub { send_close(shift, 1000) },
+        line_shorter_by => 2    # no CRLF
+    };
+
+    # a reloaded module starts with this set, and it stays set. void needs to
+    # know whether this module is being reloaded at the time.
+    delete $mod->{reloading};
+
+    return 1;
+}
+
+# when it's reloaded, connections carry on with their state as it is.
+# otherwise nothing can read their frames anymore, so they're closed.
+sub void {
+    if (!$mod->{reloading}) {
+        $_->done('WebSocket support unloaded') for grep {
+            ($_->{transport} // '') eq 'ws'
+        } $pool->connections;
+    }
+    delete $connection::transports{ws};
+    return 1;
+}
+
+# a new connection on a WebSocket listener. it starts with the handshake.
+sub start {
+    my $conn = shift;
+    $conn->{websocket} = { buffer => '', pending => [] };
+}
 
 ###############
 ### READING ###

@@ -29,10 +29,25 @@ our ($api, $mod, $me, $pool, $conf);
 # returns the line to send.
 our %client_filters;
 
-sub init {
+# transports, added by modules such as M::WebSocket, for client connections
+# which don't speak raw IRC over the socket. a listen key named after one, like
+# wsport for ws, is a port for it. name => hash reference of:
+#
+#   start           code called with a new connection on the port. it calls
+#                   $pool->start_connection once the client's address is known.
+#   receive         code called with the connection and the bytes received,
+#                   which returns the IRC lines in them, each ending with a
+#                   newline, or undef if it closed the connection.
+#   send_line       code called with the connection and a line to send to it,
+#                   without CRLF.
+#   close           code called with the connection when it's done, before
+#                   the stream is closed.
+#   line_shorter_by how many bytes shorter than the class's max_bytes_line a
+#                   line has to be, because it has no CRLF, say.
+#
+our %transports;
 
-    # client connections over WebSocket.
-    $mod->load_submodule('websocket') or return;
+sub init {
 
     # send unknown command. this is canceled by handlers.
     $pool->on('connection.message' => sub {
@@ -57,8 +72,6 @@ sub init {
         $conn->numeric(ERR_UNKNOWNCOMMAND => $msg->raw_cmd);
         return;
     }, name => 'ERR_UNKNOWNCOMMAND', priority => -200, with_eo => 1);
-
-    return 1;
 }
 
 # create a new connection
@@ -358,9 +371,9 @@ sub send {
 
         D("S[$name] $data") if $::enable_data_debug;
 
-        # over WebSocket, each line is a message of its own, without CRLF.
-        if ($conn->{websocket}) {
-            connection::websocket::send_line($conn, $data);
+        # a transport sends the line its own way.
+        if (my $transport = $conn->transport) {
+            $transport->{send_line}->($conn, $data);
             next;
         }
 
@@ -537,9 +550,10 @@ sub done {
     $conn->send("ERROR :Closing Link: $$conn{host} ($reason)");
     $conn->send_labeled;
 
-    # a WebSocket connection is closed with a close frame.
-    connection::websocket::send_close($conn, 1000)
-        if $conn->{websocket};
+    # a transport might have something to send before the stream closes.
+    if (my $transport = $conn->transport) {
+        $transport->{close}->($conn);
+    }
 
     # remove from connection the pool if it's still there.
     # if the connection has reserved a nick, release it.
@@ -632,6 +646,14 @@ sub send_isupport {
 
     $conn->send(@lines);
     return 1;
+}
+
+# the transport the connection came in on, if it isn't raw IRC.
+# see %transports above.
+sub transport {
+    my $conn = shift;
+    my $name = $conn->{transport} // return;
+    return $transports{$name};
 }
 
 # what protocols might this be, according to the port?

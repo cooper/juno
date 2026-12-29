@@ -5021,6 +5021,38 @@ def websocket_untrusted_proxy_headers_ignored():
     assert host.endswith(' 127.0.0.1'), f'address from a header: {host}'
     assert not secure, 'secure from a header'
 
+# WebSocket is a module. reloading it keeps its clients; unloading it closes
+# them and its port refuses new ones until it's loaded again.
+@test
+def websocket_module_reload_and_unload():
+    if not B_WS:
+        raise Skip('no WebSocket port on b.test')
+    o = oper('wm', B)
+    w = WS(port=B_WS).register()
+    try:
+        o.send('MODRELOAD WebSocket')
+        o.read(1)
+        w.send('PING :still-here')
+        assert w.wait('still-here'), 'no reply after MODRELOAD'
+
+        o.send('MODUNLOAD WebSocket')
+        o.read(1)
+        w.read(1)
+        assert w.closed and w.closes, f'not closed on unload: {w.log[-3:]}'
+        assert find(w.log, lambda l: l.startswith('ERROR ')), \
+            f'no ERROR before the close: {w.log[-3:]}'
+        try:
+            r = WS(port=B_WS)
+            assert not r.accepted, f'handshake answered while unloaded: {r.status}'
+        except OSError:
+            pass                    # closed before the request was sent
+    finally:
+        o.send('MODLOAD WebSocket')
+        o.read(1)
+    w = WS(port=B_WS)
+    assert w.accepted, f'handshake failed after MODLOAD: {w.status}'
+    w.register()
+
 # --- draft/ICON in RPL_ISUPPORT ---
 
 # the values of an ISUPPORT token that c sees in 005 after VERSION

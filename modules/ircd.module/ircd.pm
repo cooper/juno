@@ -554,6 +554,10 @@ sub setup_modules {
     D('Done loading modules');
 }
 
+# listen key prefixes for transports which modules provide, so that a port for
+# one isn't opened as a plain IRC port when the module isn't loaded
+my %transport_modules = (ws => 'WebSocket');
+
 # setup listening sockets
 sub setup_sockets {
 
@@ -565,8 +569,12 @@ sub setup_sockets {
     # port      = [6667..6669]
     # sslport   = [6697, 7000]
     # jelpport  = [7001]
-    # wsport    = [8080]        (WebSocket clients)
+    # wsport    = [8080]        (WebSocket clients, with M::WebSocket)
     # wssslport = [8443]        (WebSocket clients over TLS)
+    #
+    # a prefix which is a transport in %connection::transports, like ws, is a
+    # port for that transport's clients. its protocol keeps servers from
+    # linking on it.
     #
     ADDR: foreach my $addr ($conf->names_of_block('listen')) {
         my %listen = $conf->hash_of_block(['listen', $addr]);
@@ -574,8 +582,14 @@ sub setup_sockets {
         KEY: foreach my $key (keys %listen) {
             $key =~ m/^(.*?)(ssl)?port$/ or next KEY;
             my ($prefix, $is_ssl) = ($1, $2);
-            my $is_ws  = $prefix eq 'ws';
             my @ports  = ref_to_list($listen{$key});
+
+            # a transport's port isn't opened without the module for it.
+            my $transport = $connection::transports{$prefix} ? $prefix : undef;
+            if (!$transport && (my $module = $transport_modules{$prefix})) {
+                L("$key needs the $module module! Not listening on @ports");
+                next KEY;
+            }
 
             # SSL?
             if ($is_ssl) {
@@ -584,10 +598,8 @@ sub setup_sockets {
             }
 
              # listen.
-            # a WebSocket port is for clients only. its protocol, 'ws', keeps
-            # servers from linking on it.
             foreach (@ports) {
-                listen_addr_port($addr, $_, $is_ssl, $is_ws);
+                listen_addr_port($addr, $_, $is_ssl, $transport);
                 $listen_protocol{$_} = $prefix if length $prefix;
             }
 
@@ -777,7 +789,7 @@ sub configure_stream {
 
 # listen on an address at a port
 sub listen_addr_port {
-    my ($addr, $port, $ssl, $ws) = @_;
+    my ($addr, $port, $ssl, $transport) = @_;
     my $ipv6 = utils::looks_like_ipv6($addr);
     my ($p_addr, $p_port) = ($ipv6 ? "[$addr]" : $addr, $ssl ? "+$port" : $port);
     my $l_key = lc "$p_addr:$p_port";
@@ -820,7 +832,7 @@ sub listen_addr_port {
         @listener_opts
     );
     $listener->{l_key}     = $l_key;
-    $listener->{websocket} = 1 if $ws;
+    $listener->{transport} = $transport if $transport;
     $loop->add($listener);
 
     # call ->listen() or ->SSL_listen() on the loop.
@@ -855,7 +867,7 @@ sub listen_addr_port {
         # store the listener.
         my $listener = $listeners{$l_key}{listener} = $f->get;
         configure_listener($listener);
-        L("Listening on $l_key".($ws ? ' (WebSocket)' : ''));
+        L("Listening on $l_key".($transport ? " ($transport)" : ''));
     });
 
     return 1;
@@ -885,12 +897,19 @@ sub handle_connect {
     my ($listener, $stream) = @_;
     return unless $stream->{write_handle};
 
+    # a transport's port refuses connections once its module is unloaded.
+    my $transport = $listener->{transport};
+    if ($transport && !$connection::transports{$transport}) {
+        $stream->close_now;
+        return;
+    }
+
     # create connection object. this fails if the peer is already gone.
-    # on a WebSocket port, the client's address might come from a trusted
-    # proxy in the handshake, so the connection starts after that.
+    # on a transport's port, the client's address might come from a trusted
+    # proxy, so the transport starts the connection when it knows.
     my $conn = $pool->new_connection(
         stream => $stream,
-        later  => $listener->{websocket}
+        later  => !!$transport
     );
     if (!$conn) {
         $stream->close_now;
@@ -898,9 +917,11 @@ sub handle_connect {
     }
     weaken( $conn->{listener} = $listener );
 
-    # on a WebSocket port, the client starts with the WebSocket handshake.
-    $conn->{websocket} = connection::websocket::new_state()
-        if $listener->{websocket};
+    # the transport starts with the connection.
+    if ($transport) {
+        $conn->{transport} = $transport;
+        $connection::transports{$transport}{start}->($conn);
+    }
 
     # set up stream.
     configure_stream($stream);
@@ -928,12 +949,12 @@ sub handle_data {
     my $data       = $$buffer;
     $$buffer       = '';
 
-    # over WebSocket, the data is frames, and each message in them is a line.
-    # there's no CRLF, so a line can have two bytes less.
+    # a transport, like WebSocket, turns the data into lines. its lines might
+    # have to be shorter, if they have no CRLF.
     my $max_in_line = $conn->class_max('bytes_line') // 2048;
-    if ($conn->{websocket}) {
-        $data = connection::websocket::receive($conn, $data) // return;
-        $max_in_line -= 2;
+    if (my $transport = $conn->transport) {
+        $data = $transport->{receive}->($conn, $data) // return;
+        $max_in_line -= $transport->{line_shorter_by} // 0;
     }
 
     # fetch the values at which the limit was exceeded.

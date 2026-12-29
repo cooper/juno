@@ -42,7 +42,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [extended-isupport](https://ircv3.net/specs/extensions/extended-isupport)
   (draft, as `draft/extended-isupport`)
 * [WebSocket](https://ircv3.net/specs/extensions/websocket)
-  (`wsport` and `wssslport`; see [WebSocket](config.md#websocket))
+  (with the [WebSocket](modules.md#websocket) module; see
+  [WebSocket](config.md#websocket))
 
 ## Notes
 

@@ -120,6 +120,7 @@ setup() {
     Modules
     Cloak
     Grant
+    WebSocket
     ${9:-}
 [ file ]
     motd = 'etc/ircd.motd.example'

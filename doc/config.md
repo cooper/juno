@@ -207,6 +207,7 @@ modules, see [this document](modules.md).
         #Setname                    # IRCv3 real name changes (SETNAME)
         #Redact                     # IRCv3 message redaction (REDACT, draft)
         #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
+        #WebSocket                  # IRCv3 WebSocket for web clients (wsport, wssslport)
         DNSBL                       # Built-in host blacklist checking
         #LOLCAT                     # SPEEK LIEK A LOLCATZ!
 
@@ -749,6 +750,13 @@ as web clients running in a browser. `wssslport` uses the certificate in
 [`[ ssl ]`](#ssl), for `wss://` URLs, and its clients are secure connections
 like those on `sslport`. These ports are for clients only; servers can't link
 on them.
+
+They need the [WebSocket](modules.md#websocket) module. Without it, juno logs
+a warning and doesn't open them.
+
+    [ api ]
+
+        WebSocket
 
     [ listen: 0.0.0.0 ]
 
