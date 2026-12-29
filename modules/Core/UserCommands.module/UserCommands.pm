@@ -1452,7 +1452,7 @@ sub kick {
 
     # target user is not in channel.
     if (!$channel->has_user($t_user)) {
-        $user->numeric(ERR_USERNOTINCHANNEL => $channel->name, $t_user->{nick});
+        $user->numeric(ERR_USERNOTINCHANNEL => $t_user->{nick}, $channel->name);
         return;
     }
 
