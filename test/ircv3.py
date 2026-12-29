@@ -2610,6 +2610,26 @@ def channel_keys_match_channels_in_order():
     assert got == {a: 'JOIN', b: 'JOIN', c: 'JOIN'}, \
         f'want all three joined, got {got}'
 
+# --- invite only (+i) ---
+
+@test
+def invite_only_refuses_uninvited():
+    op = client('io', A, caps=[])
+    u = client('iu', A, caps=[])
+    ch = '#io' + str(next(_n))
+    join(ch, op)
+    op.send(f'MODE {ch} +i')
+    op.wait(f'MODE {ch} +i')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '472', '473'))
+    assert l and cmd_of(l) == '473', \
+        f'want ERR_INVITEONLYCHAN (473), got {l}'
+    op.send(f'INVITE {u.nick} {ch}')
+    u.wait(' INVITE ')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '473'))
+    assert l and cmd_of(l) == 'JOIN', f'invited user refused: {l}'
+
 # --- wildcard masks ---
 
 @test
