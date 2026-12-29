@@ -16,6 +16,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   (`$r:account`; see [Core::Matchers](modules.md#core))
 * [extended-join](https://ircv3.net/specs/extensions/extended-join)
 * [away-notify](https://ircv3.net/specs/extensions/away-notify)
+* [pre-away](https://ircv3.net/specs/extensions/pre-away)
+  (draft, as `draft/pre-away`)
 * [chghost](https://ircv3.net/specs/extensions/chghost)
 * [echo-message](https://ircv3.net/specs/extensions/echo-message)
 * [invite-notify](https://ircv3.net/specs/extensions/invite-notify)
@@ -27,9 +29,14 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [labeled-response](https://ircv3.net/specs/extensions/labeled-response)
 * [server-time](https://ircv3.net/specs/extensions/server-time)
 * [bot-mode](https://ircv3.net/specs/extensions/bot-mode)
+* [draft/oper-tag](https://ircv3.net/specs/extensions/oper-tag)
+  (work in progress; see [User options](config.md#user-options))
 * [standard-replies](https://ircv3.net/specs/extensions/standard-replies)
 * [setname](https://ircv3.net/specs/extensions/setname)
   (with the [Setname](modules.md#setname) module)
+* [message-redaction](https://ircv3.net/specs/extensions/message-redaction)
+  (draft, as `draft/message-redaction`; with the [Redact](modules.md#redact)
+  module)
 * [UTF8ONLY](https://ircv3.net/specs/extensions/utf8-only)
   (with the [Utf8Only](modules.md#utf8only) module)
 * [extended-isupport](https://ircv3.net/specs/extensions/extended-isupport)
@@ -39,12 +46,23 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 
 ## Notes
 
+* With `draft/pre-away`, `AWAY` is accepted before registration, and the user
+  starts out away. `AWAY *` means not present, for no particular reason. It is
+  relayed between servers as `*`, but clients without `draft/pre-away` see
+  `Not present` in `RPL_AWAY` (301) and in `AWAY` for `away-notify`.
+
 * Message tags are only relayed over JELP links. TS6 has no message tags, so
   `TAGMSG` is not sent to TS6 servers, and messages from them get a new `msgid`
   and `time` from the first juno server they reach.
 * Each tag is only sent to clients with the capability it belongs to: `account`
   with `account-tag`, `batch` with `batch`, `label` with `labeled-response`,
-  `time` with `server-time`, and all others with `message-tags`.
+  `time` with `server-time`, `draft/oper` with `draft/oper-tag`, and all others
+  with `message-tags`.
+* `draft/oper` is on messages from users who are IRC operators, on this server
+  or any other, wherever `account` and `bot` are: `PRIVMSG`, `NOTICE`,
+  `TAGMSG`, and what users send to their channels, like `JOIN`, `PART`,
+  `KICK`, `MODE`, `TOPIC`, `NICK` and `QUIT`. Numerics aren't tagged. Whether it has a value,
+  and who sees it, is set with `[ users ] oper_tag`.
 * Client-only tags can be blocked with `[ users ] client_tag_deny` (see
   [User options](config.md#user-options)), which is advertised as
   `CLIENTTAGDENY` in `RPL_ISUPPORT`. With nothing blocked, the token isn't

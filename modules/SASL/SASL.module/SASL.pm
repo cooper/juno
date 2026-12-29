@@ -22,9 +22,11 @@ use 5.010;
 
 use MIME::Base64;
 use Scalar::Util qw(weaken);
+use Socket qw(AF_INET AF_INET6 inet_pton inet_ntop);
 use utils qw(conf broadcast);
 
 our ($api, $mod, $pool, $me);
+our %failed;    # ip or account => { key => [ failures, time of the last ] }
 
 our %user_numerics = (
     # Provided by Core: RPL_LOGGEDIN, RPL_LOGGEDOUT, RPL_NICKLOCKED
@@ -38,11 +40,13 @@ our %user_numerics = (
 
 sub init {
 
-    # sasl capability. its value is the list of mechanisms, once known.
+    # sasl capability. its value is the list of mechanisms, once known,
+    # without the ones this connection can't use.
     $mod->register_capability('sasl',
         sticky        => 1,
         manual_enable => 1,
-        value         => $pool->{sasl_mechanisms}
+        value         => $pool->{sasl_mechanisms},
+        value_for     => \&mechanisms_for
     );
 
     # AUTHENTICATE command
@@ -141,6 +145,21 @@ sub mechanism_ok {
     return scalar grep { $_ eq $mech } split /,/, $list;
 }
 
+# PLAIN sends the password itself, so it's only for TLS connections unless
+# saslserv_plain_tls_only is off.
+sub plain_ok {
+    my $conn = shift;
+    return $conn->{ssl} || !conf('services', 'saslserv_plain_tls_only');
+}
+
+# the mechanisms a connection may use, or undef if we don't know.
+sub mechanisms_for {
+    my ($conn, $list) = @_;
+    $list //= mechanisms();
+    return $list if !defined $list || plain_ok($conn);
+    return join ',', grep { $_ ne 'PLAIN' } split /,/, $list;
+}
+
 # Registration command: AUTHENTICATE
 sub rcmd_authenticate {
     my ($conn, $event, $arg) = @_;
@@ -177,6 +196,33 @@ sub rcmd_authenticate {
         return;
     }
 
+    # find this connection's SASL agent server. sasl_agent is stored only after
+    # the SASL S request has been sent to the SASL agent.
+    my $agent = is_valid_agent($pool->lookup_user($conn->{sasl_agent}));
+
+    # no agent, so this starts an exchange and $arg is the mechanism.
+    if (!$agent) {
+
+        # PLAIN without TLS. tell the client what it can use instead.
+        if (uc $arg eq 'PLAIN' && !plain_ok($conn)) {
+            my $list = mechanisms_for($conn);
+            $conn->numeric(RPL_SASLMECHS => $list) if length $list;
+            $conn->numeric('ERR_SASLFAIL');
+            return;
+        }
+
+        # too many failures from this address lately. this doesn't count
+        # toward the address's failures, but it does toward the connection's.
+        if (my $wait = failure_wait(ip => ip_key($conn->{ip}))) {
+            $conn->server_notice(SASL => 'Too many failed logins from your '.
+                "address. Try again in $wait seconds");
+            $conn->numeric('ERR_SASLFAIL');
+            $conn->{sasl_failures}++;
+            check_failures($conn, 1);
+            return;
+        }
+    }
+
     # allocate a UID if we haven't already.
     if (!length $conn->{uid}) {
         my $uid = $conn->{uid} = $me->{sid}.$pool->{user_i}++;
@@ -188,10 +234,6 @@ sub rcmd_authenticate {
     if ($saslserv->{account_agent}) {
         return M::Account::local_authenticate($conn, $arg);
     }
-
-    # find this connection's SASL agent server. sasl_agent is stored only after
-    # the SASL S request has been sent to the SASL agent.
-    my $agent = is_valid_agent($pool->lookup_user($conn->{sasl_agent}));
 
     # this client has no agent.
     # send out SASL S and SASL H.
@@ -375,12 +417,91 @@ sub update_account {
     return 1;
 }
 
+# a local connection's exchange failed, and $conn->{sasl_failures} has been
+# counted. it counts against the address too, unless $not_ip. returns false if
+# the connection has had too many and is dropped.
 sub check_failures {
-    my $conn = shift;
+    my ($conn, $not_ip) = @_;
+    add_failure(ip => ip_key($conn->{ip})) unless $not_ip;
     my $max = conf('services', 'saslserv_max_failures');
     return 1 if $conn->{sasl_failures} <= $max;
     $conn->done('Too many SASL authentication failures');
     return;
+}
+
+################
+### FAILURES ###
+################################################################################
+#
+# Failures are also counted across connections: for each address, on the
+# client's server, and for each account, by our own agent (the Account module),
+# which knows the account a password was for. After saslserv_ip_failures or
+# saslserv_account_failures of them, the next try has to wait saslserv_backoff
+# seconds, and each failure after that doubles it, up to saslserv_backoff_max.
+# Failures are forgotten once there's been none for saslserv_backoff_max
+# seconds past the wait.
+#
+
+# the key for an address. IPv6 addresses count by /64, since a host usually
+# has a whole one to itself.
+sub ip_key {
+    my $ip = shift // return;
+    return $ip if index($ip, ':') == -1;
+    my $addr = inet_pton(AF_INET6, $ip) // return $ip;
+    return inet_ntop(AF_INET, substr $addr, 12)         # IPv4-mapped
+        if substr($addr, 0, 12) eq ("\0" x 10)."\xff\xff";
+    return inet_ntop(AF_INET6, substr($addr, 0, 8)."\0" x 8).'/64';
+}
+
+# seconds until $kind ('ip' or 'account') $key may try again; 0 if now.
+sub failure_wait {
+    my ($kind, $key) = @_;
+    my $f = defined $key && $failed{$kind}{$key} or return 0;
+    my $max     = conf('services', "saslserv_${kind}_failures");
+    my $first   = conf('services', 'saslserv_backoff')     || 60;
+    my $longest = conf('services', 'saslserv_backoff_max') || 3600;
+
+    # how long the wait is after this many failures.
+    my $wait = 0;
+    if ($max && $f->[0] >= $max) {
+        $wait = $first * 2 ** ($f->[0] - $max);
+        $wait = $longest if $wait > $longest;
+    }
+
+    # forget them once they're old enough.
+    my $left = int($f->[1] + $wait - time);
+    if ($left + $longest <= 0) {
+        delete $failed{$kind}{$key};
+        return 0;
+    }
+    return $left > 0 ? $left : 0;
+}
+
+# count a failure for $kind $key.
+sub add_failure {
+    my ($kind, $key) = @_;
+    return if !defined $key;
+    prune_failures();
+    failure_wait($kind, $key);          # forget the old ones first
+    my $f = $failed{$kind}{$key} ||= [ 0, 0 ];
+    $f->[0]++;
+    $f->[1] = time;
+}
+
+# forget the failures for $kind $key, as when the account logs in.
+sub clear_failures {
+    my ($kind, $key) = @_;
+    delete $failed{$kind}{$key} if defined $key;
+}
+
+# now and then, forget old failures nobody has come back to.
+my $last_prune = 0;
+sub prune_failures {
+    return if time - $last_prune < 60;
+    $last_prune = time;
+    foreach my $kind (keys %failed) {
+        failure_wait($kind, $_) for keys %{ $failed{$kind} };
+    }
 }
 
 # we've already sent RPL_LOGGEDIN at this point.

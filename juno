@@ -22,6 +22,7 @@ usage: $0 [action]
     rehash      rehash the server configuration file
     reload      reload the server's code, like the RELOAD command
     mkpasswd    runs the password generator
+    backup FILE copy the database to FILE, even while running
     dev         various developer actions ($0 dev help)
     help        print this information
 EOF
@@ -184,6 +185,14 @@ main() {
 
         mkpasswd)
             $DIR/bin/mkpasswd
+            ;;
+
+        backup)
+            if [ ! "$2" ]; then
+                echo "usage: $0 backup FILE"
+                exit 1
+            fi
+            $DIR/bin/backup "$DIR" "$2"
             ;;
 
         genssl)

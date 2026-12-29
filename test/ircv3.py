@@ -35,7 +35,9 @@ ALL = ['message-tags', 'echo-message', 'account-tag', 'batch', 'server-time',
 
 # a client connection
 class C:
-    def __init__(s, nick, port=A, caps=None, user='u', real='Real Name'):
+    # pre: lines to send before registration completes (before CAP END)
+    def __init__(s, nick, port=A, caps=None, user='u', real='Real Name',
+                 pre=()):
         s.nick = nick
         s.sock = socket.create_connection(('127.0.0.1', port))
         s.sock.settimeout(0.2)
@@ -43,6 +45,9 @@ class C:
         if caps is not None:
             s.send('CAP LS 302')
         s.send(f'NICK {nick}')
+        if caps is None:
+            for l in pre:
+                s.send(l)
         s.send(f'USER {user} 0 * :{real}')
         if caps is not None:
             offered, end = set(), time.time() + 3
@@ -58,6 +63,8 @@ class C:
                 s.send('CAP REQ :' + ' '.join(want))
                 if ' ACK ' in s.wait(' CAP '):
                     s.acked = want
+            for l in pre:
+                s.send(l)
             s.send('CAP END')
         s.wait(' 001 ')
         s.read(0.5)
@@ -2769,6 +2776,97 @@ def extended_monitor_account():
     finally:
         f.close()
 
+# --- draft/pre-away ---
+
+PRE_AWAY = 'draft/pre-away'
+NOT_PRESENT = 'Not present'     # what clients without the cap see for AWAY *
+
+# the reason in the RPL_AWAY that c gets from WHOIS nick, or None
+def whois_away(c, nick):
+    pos = len(c.log)
+    c.send(f'WHOIS {nick}')
+    c.wait(' 318 ')
+    away = find(c.log[pos:], lambda l: cmd_of(l) == '301')
+    return params_of(away[0])[2] if away else None
+
+# the lines c got before RPL_WELCOME
+def before_welcome(c):
+    return c.log[:next(i for i, l in enumerate(c.log) if cmd_of(l) == '001')]
+
+@test
+def pre_away_before_cap_end():
+    assert PRE_AWAY in CAPS, f'{PRE_AWAY} not offered: {CAPS}'
+    o = client('po', A, caps=[])
+    r = client('pr', B, caps=[])
+
+    # with the cap, AWAY is accepted before registration and the user
+    # starts out away, on b.test too
+    t = client('pa', A, caps=[PRE_AWAY], pre=['AWAY :out to lunch'])
+    assert t.acked == [PRE_AWAY], f'cap not acked: {t.log}'
+    pre = before_welcome(t)
+    assert find(pre, lambda l: cmd_of(l) == '306'), f'no RPL_NOWAWAY: {pre}'
+    time.sleep(0.5)
+    assert whois_away(o, t.nick) == 'out to lunch', f'not away: {o.log[-8:]}'
+    assert whois_away(r, t.nick) == 'out to lunch', f'not away on b.test: {r.log[-8:]}'
+
+    # AWAY with no reason before registration takes it back
+    t = client('pa', A, caps=[PRE_AWAY], pre=['AWAY :brb', 'AWAY'])
+    pre = before_welcome(t)
+    assert find(pre, lambda l: cmd_of(l) == '305'), f'no RPL_UNAWAY: {pre}'
+    assert whois_away(o, t.nick) is None, f'still away: {o.log[-8:]}'
+
+    # without it, AWAY is still unknown until registration
+    u = client('pn', A, caps=[], pre=['AWAY :too early'])
+    pre = before_welcome(u)
+    assert find(pre, lambda l: cmd_of(l) == '421' and params_of(l)[1] == 'AWAY'), \
+        f'no ERR_UNKNOWNCOMMAND: {pre}'
+    assert not find(u.log, lambda l: cmd_of(l) == '306'), f'set away: {u.log}'
+    assert whois_away(o, u.nick) is None, f'away without the cap: {o.log[-8:]}'
+
+@test
+def pre_away_star():
+    t = client('ps', A, caps=[PRE_AWAY], pre=['AWAY *'])
+    x = client('px', A, caps=[PRE_AWAY, 'away-notify'])     # sees *
+    y = client('py', A, caps=['away-notify'])               # sees NOT_PRESENT
+    z = client('pz', B, caps=['away-notify'])               # same, on b.test
+    want = {x: '*', y: NOT_PRESENT, z: NOT_PRESENT}
+    time.sleep(0.5)
+
+    # RPL_AWAY in WHOIS and for a PRIVMSG
+    for c, w in want.items():
+        got = whois_away(c, t.nick)
+        assert got == w, f'{c.nick} WHOIS: {got!r}, wanted {w!r}'
+    y.send(f'PRIVMSG {t.nick} :hello?')
+    away = find(y.read(0.8), lambda l: cmd_of(l) == '301')
+    assert away and params_of(away[0])[2] == NOT_PRESENT, f'PRIVMSG: {y.log[-5:]}'
+
+    # away-notify on joining a channel while away, then for AWAY * sent
+    # after registration
+    chan = f'#pre{next(_n)}'
+    join(chan, x, y, z)
+    for step in (f'JOIN {chan}', 'AWAY *'):
+        t.send(step)
+        for c, lines in zip(want, drain(*want, t=1.2)):
+            away = from_nick(lines, t.nick, 'AWAY')
+            assert len(away) == 1 and params_of(away[0]) == [want[c]], \
+                f'{step}: {c.nick} got {lines}'
+        if step.startswith('JOIN'):
+            t.send('AWAY')
+            drain(t, *want)
+
+@test
+def pre_away_monitor_online():
+    tn = nick('pm')
+    w1 = client('pw', A, caps=[])
+    w2 = client('pw', B, caps=[])
+    for w in (w1, w2):
+        w.send(f'MONITOR + {tn}')
+    drain(w1, w2)
+    C(tn, A, caps=[PRE_AWAY], pre=['AWAY :not here yet'])
+    for l in drain(w1, w2, t=1.2):
+        assert find(l, lambda x: cmd_of(x) == '730' and tn in x), \
+            f'no 730 for a user away from the start: {l}'
+
 # --- Account: built-in services on c.test ---
 #
 # c.test isn't linked to a.test or b.test. It loads Account, which makes it
@@ -2792,6 +2890,7 @@ LDAP_ACCOUNTS = {
     'uid=dave,ou=people,dc=example,dc=test':  'app-password-4',
     'uid=longpw,ou=people,dc=example,dc=test': LONG_PASSWORD,
     'uid=erin,ou=people,dc=example,dc=test':  'app-password-5',
+    'uid=guessme,ou=people,dc=example,dc=test': 'app-password-6',
     'uid=lookup,ou=people,dc=example,dc=test': 'lookup-password',
 }
 LDAP_BINDS = []                     # DNs juno bound as
@@ -3685,6 +3784,135 @@ def account_registration_follows_rehash():
         rehash(original)
     assert 'email-required' not in cap_ls(C_PORT), 'the original configuration is not back'
 
+# --- SASL limits ---
+#
+# c.test has saslserv_plain_tls_only off and saslserv_ip_failures high, since
+# most of these tests speak plaintext, all from 127.0.0.1. These turn them on
+# with a REHASH, and put them back.
+
+C_SSL = int(os.environ.get('JUNO_TEST_C_SSL') or 0)
+TLS_ONLY = 'saslserv_plain_tls_only = off'
+IP_LIMIT = 'saslserv_ip_failures    = 1000'
+
+def c_limits(*replace):
+    conf = c_conf()
+    with open(conf) as f:
+        original = f.read()
+    assert TLS_ONLY in original and IP_LIMIT in original, \
+        'c.test is not set up as expected'
+    oper, me, ls = c_register_as('carol', 'app-password-3')
+    assert numerics(ls, '381'), 'carol is not an oper'
+    text = original
+    for old, new in replace:
+        text = text.replace(old, new)
+    c_rehash(oper, text)
+    return lambda: c_rehash(oper, original)
+
+# AUTHENTICATE PLAIN on a fresh connection: what it got, and whether it was
+# asked for the message (so the exchange started).
+def plain_start(sock=None):
+    s = sock or raw(C_PORT)
+    ls = sasl_start(s, 'PLAIN')
+    return s, ls, asked(ls)
+
+def asked(ls):
+    return bool(find(ls, lambda l: l.startswith('AUTHENTICATE +')))
+
+# a short backoff for these tests. a try takes a few seconds, so the first
+# wait has to be longer than that, and failures have to be remembered longer.
+BACKOFF = '\n    saslserv_backoff = 6\n    saslserv_backoff_max = 12'
+
+# the notice that says to wait. returns how many seconds.
+def waiting(ls, why):
+    l = find(ls, lambda l: why in l)
+    m = l and re.search(r'Try again in (\d+) seconds', l[0])
+    assert m, f'no notice: {ls}'
+    assert 0 < int(m[1]) <= 12, f'waiting too long: {l[0]}'
+    return int(m[1])
+
+@test
+def sasl_plain_needs_tls():
+    need_c()
+    restore = c_limits((TLS_ONLY, 'saslserv_plain_tls_only = on'))
+    try:
+        # not offered, and refused with the mechanisms that are
+        assert 'sasl=EXTERNAL,OAUTHBEARER ' in cap_ls(C_PORT) + ' ', \
+            f'PLAIN offered without TLS: {cap_ls(C_PORT)}'
+        s, ls, started = plain_start()
+        assert not started, f'PLAIN started without TLS: {ls}'
+        assert find(ls, lambda l: ' 908 ' in l and ' EXTERNAL,OAUTHBEARER ' in l), \
+            f'no RPL_SASLMECHS without PLAIN: {ls}'
+        assert numerics(ls, '904'), f'no ERR_SASLFAIL: {ls}'
+
+        # other mechanisms are fine
+        s, ls = c_sasl('OAUTHBEARER')
+        assert asked(ls), f'OAUTHBEARER refused without TLS: {ls}'
+
+        # over TLS, it's offered and works (if there's a TLS port)
+        if C_SSL:
+            s = tls(C_SSL)
+            s.sendall(b'CAP LS 302\r\n')
+            ls = ' '.join(raw_read(s, 1))
+            assert 'sasl=EXTERNAL,OAUTHBEARER,PLAIN' in ls, f'over TLS: {ls}'
+            s, ls, started = plain_start(tls(C_SSL))
+            assert started, f'PLAIN refused over TLS: {ls}'
+            ls = authenticate(s, '\0alice\0app-password-1')
+            assert numerics(ls, '903'), f'PLAIN over TLS: {ls}'
+    finally:
+        restore()
+    assert 'sasl=EXTERNAL,OAUTHBEARER,PLAIN' in cap_ls(C_PORT), \
+        'the original configuration is not back'
+
+@test
+def sasl_account_backoff():
+    # past saslserv_account_failures, an account has to wait, and the
+    # directory isn't asked meanwhile, so guessing can't lock it out there.
+    need_c()
+    dn = 'uid=guessme,ou=people,dc=example,dc=test'
+    restore = c_limits((IP_LIMIT, IP_LIMIT + BACKOFF +
+        '\n    saslserv_account_failures = 2'))
+    try:
+        for _ in range(2):
+            assert not plain_ok(C_PORT, 'guessme', 'wrong'), 'a wrong password worked'
+        binds = LDAP_BINDS.count(dn)
+        s, ls, started = plain_start()
+        ls = authenticate(s, '\0guessme\0app-password-6')
+        assert numerics(ls, '904') and not numerics(ls, '903'), \
+            f'logged in while the account is waiting: {ls}'
+        wait = waiting(ls, 'Too many failed logins for guessme')
+        assert LDAP_BINDS.count(dn) == binds, 'the directory was asked anyway'
+        assert plain_ok(C_PORT, 'alice', 'app-password-1'), \
+            'another account had to wait'
+        time.sleep(wait + 1)
+        assert plain_ok(C_PORT, 'guessme', 'app-password-6'), \
+            'still waiting after the backoff'
+    finally:
+        restore()
+
+@test
+def sasl_address_backoff():
+    # past saslserv_ip_failures from one address, across connections, it has
+    # to wait before trying any mechanism.
+    need_c()
+    restore = c_limits((IP_LIMIT, 'saslserv_ip_failures = 2' + BACKOFF))
+    try:
+        # 127.0.0.1 has failed plenty already, so this may not take two.
+        for _ in range(3):
+            s, ls, started = plain_start()
+            if not started:
+                break
+            authenticate(s, '\0nobody-here\0wrong')
+        assert not started, f'never had to wait: {ls}'
+        assert numerics(ls, '904'), f'no ERR_SASLFAIL: {ls}'
+        wait = waiting(ls, 'Too many failed logins from your address')
+        s, ls = c_sasl('OAUTHBEARER')
+        assert not asked(ls), f'OAUTHBEARER while waiting: {ls}'
+        time.sleep(wait + 1)
+        assert plain_ok(C_PORT, 'alice', 'app-password-1'), \
+            'still waiting after the backoff'
+    finally:
+        restore()
+
 # --- account administration ---
 #
 # e.test is linked to c.test, so c.test's accounts are logged in to from both.
@@ -4027,6 +4255,104 @@ def permanent_channel_survives_restart():
     assert 'P' not in modes[4], f'#gone came back: {modes}'
 
 @test
+def backup_restores_onto_a_fresh_server():
+    # bin/backup copies c.test's database while it runs. a fresh server,
+    # f.test, with its own name and ports, started from the copy has the
+    # accounts and permanent channels c.test had then, and nothing newer.
+    need_c()
+    if not C_LOG:
+        raise Skip('JUNO_TEST_C_LOG is not set')
+    import shutil, subprocess, atexit
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    f = os.path.join(os.path.dirname(run), 'f')
+    copy = os.path.join(os.path.dirname(run), 'backup.db')
+
+    # an account and a permanent channel
+    act = nick('bk')
+    s, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS'), f'register: {ls}'
+    s.close()
+    o = oper('bk', C_PORT)
+    o.send('JOIN #backup')
+    o.wait(' 366 ')
+    o.send('MODE #backup +P')
+    o.wait(' MODE #backup ')
+    o.send('TOPIC #backup :from the backup')
+    o.wait(' TOPIC #backup ')
+
+    got = subprocess.run(['perl', os.path.join(run, 'bin', 'backup'), run, copy],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, f'backup failed: {got.stdout}{got.stderr}'
+    assert 'Backed up' in got.stdout, got.stdout
+    assert os.stat(copy).st_mode & 0o077 == 0, 'others can read the copy'
+    got = subprocess.run(['perl', os.path.join(run, 'bin', 'backup'), run, copy],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode != 0 and 'already exists' in got.stderr, \
+        f'overwrote the copy: {got.stdout}{got.stderr}'
+
+    # registered after the backup, so not in the copy
+    later = nick('bk')
+    s, _, ls = register(C_PORT, f'{later} * hunter2hunter2')
+    assert reg_reply(ls, 'SUCCESS'), f'register: {ls}'
+    s.close()
+
+    # f.test: c.test's configuration with its own name, id and port
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    for d in ('etc', 'db', os.path.join('var', 'log')):
+        os.makedirs(os.path.join(f, d))
+    for x in ('bin', 'lib', 'modules', 'VERSION'):
+        os.symlink(os.path.realpath(os.path.join(run, x)), os.path.join(f, x))
+    for x in ('default.conf', 'class.conf', 'ircd.motd.example'):
+        shutil.copy(os.path.join(run, 'etc', x), os.path.join(f, 'etc', x))
+    with open(c_conf()) as fh:
+        conf = fh.read()
+    conf, n1 = re.subn(r"^(\s*name\s*=\s*)'c\.test'", r"\1'f.test'", conf, flags=re.M)
+    conf, n2 = re.subn(r'^(\s*id\s*=\s*)2[ \t]*$', r'\g<1>5', conf, flags=re.M)
+    conf, n3 = re.subn(r'^(\s*)port\s*=\s*\[.*\][ \t]*$', rf'\1port = [ {port} ]',
+                       conf, flags=re.M)
+    conf, n4 = re.subn(r'^\s*ts6port\s*=.*\n', '', conf, flags=re.M)
+    assert (n1, n2, n3, n4) == (1, 1, 1, 1), \
+        f"c.test's configuration isn't as expected: {(n1, n2, n3, n4)}"
+    with open(os.path.join(f, 'etc', 'ircd.conf'), 'w') as fh:
+        fh.write(conf)
+    shutil.copy(copy, os.path.join(f, 'db', 'conf.db'))
+
+    with open(os.path.join(f, 'out.log'), 'ab') as out:
+        p = subprocess.Popen(['perl', 'bin/ircd', f, 'NOFORK'], cwd=f,
+                             stdout=out, stderr=subprocess.STDOUT)
+    atexit.register(p.kill)
+    try:
+        deadline, up = time.time() + 60, False
+        while time.time() < deadline and not up:
+            try:
+                up = alive(client('fs', port, caps=[]))
+            except Exception:
+                time.sleep(0.5)
+        assert up, 'f.test did not start'
+
+        assert plain_ok(port, act, 'hunter2hunter2'), 'the account is not there'
+        assert not plain_ok(port, later, 'hunter2hunter2'), \
+            'an account registered after the backup is there'
+
+        c = client('fj', port, caps=[])
+        mark = len(c.log)
+        c.send('JOIN #backup')
+        c.wait(' 366 ')
+        got = {l.split()[1]: l for l in c.log[mark:]}
+        assert got.get('332', '').endswith(':from the backup'), f'topic: {got}'
+        mark = len(c.log)
+        c.send('MODE #backup')
+        c.wait(' 324 ')
+        modes = find(c.log[mark:], lambda l: ' 324 ' in l)[0].split()
+        assert 'P' in modes[4], f'#backup is not permanent: {modes}'
+    finally:
+        p.kill()
+        p.wait()
+
+@test
 def reload_keeps_accounts():
     # c.test runs Account, the SASL agent. reloading it in place must leave
     # SASL working: the old SaslServ and numerics go before the new ones come.
@@ -4062,6 +4388,113 @@ def reload_keeps_accounts():
     assert find(ls, lambda l: ' LS ' in l and 'sasl=EXTERNAL,OAUTHBEARER,PLAIN' in l), \
         f'sasl after reload: {ls}'
     s, me, ls = c_register_as('alice', 'app-password-1')
+
+# --- draft/oper-tag ---
+
+OPER_TAG = ['message-tags', 'draft/oper-tag']
+
+# the draft/oper tag on the first line c got after mark (an index into its log)
+# which pred matches: None if there is no tag, '' if it has no value
+def oper_tag_on(c, pred, mark):
+    end = time.time() + 5
+    while time.time() < end:
+        got = find(c.log[mark:], pred)
+        if got:
+            return tags_of(got[0]).get('draft/oper')
+        c.read(0.3)
+    assert False, f'{c.nick}: nothing matched; log tail: {c.log[-5:]}'
+
+def source_nick(line):
+    return strip_tags(line).split(' ')[0][1:].split('!')[0]
+
+def privmsg_from(n):
+    return lambda l: cmd_of(l) == 'PRIVMSG' and source_nick(l) == n
+
+# set [ users ] oper_tag on b.test, which doesn't save it to its file
+def b_oper_tag(o, value):
+    o.send(f'CONFSET b.test users/oper_tag :{value}')
+    l = wait_for(o, lambda l: 'Set [ users ] oper_tag' in l and '<b.test>' in l)
+    assert l, f'no reply to CONFSET oper_tag {value}'
+
+@test
+def oper_tag():
+    o = oper('ot')
+    la = client('ola', A, caps=OPER_TAG)            # a.test, oper_tag = on
+    nb = client('onb', B, caps=OPER_TAG)            # b.test, not an oper
+    ob = client('oob', B, caps=OPER_TAG)            # b.test, an oper
+    ob.send('OPER admin test')
+    ob.wait('You are now subscribed to')
+    plain = client('opl', A, caps=['message-tags'])  # no draft/oper-tag
+    u = client('ou', A, caps=[])                    # not an oper
+    sv = services6()
+    try:
+        # log the oper in, so the tag can have a value
+        sv.send(f':9SV ENCAP * SU {sv.uid(o.nick)} opacct')
+        time.sleep(1)
+        assert whois_account(la, o.nick), 'oper not logged in'
+
+        # the draft/oper tag each client sees on a PRIVMSG from the oper
+        def sent(*cs):
+            marks = [len(c.log) for c in cs]
+            for c in cs:
+                o.send(f'PRIVMSG {c.nick} :hi')
+            return [oper_tag_on(c, privmsg_from(o.nick), m)
+                    for c, m in zip(cs, marks)]
+
+        # by default, the tag has no value, from a local or remote oper
+        assert sent(la, nb, ob) == ['', '', ''], 'default'
+        assert sent(plain) == [None], 'sent without draft/oper-tag'
+
+        # not from users who aren't opers
+        mark = len(la.log)
+        u.send(f'PRIVMSG {la.nick} :hi')
+        assert oper_tag_on(la, privmsg_from(u.nick), mark) is None, \
+            'from a non-oper'
+
+        # on other commands too
+        ch = f'#opertag{next(_n)}'
+        join(ch, la)
+        mark = len(la.log)
+        o.send(f'JOIN {ch}')
+        assert oper_tag_on(la, lambda l: cmd_of(l) == 'JOIN' and
+                           source_nick(l) == o.nick, mark) == '', \
+            'JOIN not tagged'
+
+        # 'opers': the account, only for opers
+        b_oper_tag(o, '"opers"')
+        assert sent(nb, ob) == ['', 'opacct'], "'opers'"
+
+        # 'all': the account, for everyone
+        b_oper_tag(o, '"all"')
+        assert sent(nb, ob) == ['opacct', 'opacct'], "'all'"
+
+        # off: no tag at all
+        b_oper_tag(o, 'off')
+        assert sent(nb, ob) == [None, None], 'off'
+    finally:
+        b_oper_tag(o, 'on')
+        sv.close()
+
+@test
+def oper_tag_from_ts6():
+    la = client('otl', A, caps=OPER_TAG)
+    f6 = Fake6()
+    assert f6.ready, f'TS6 link failed: {f6.log}'
+    try:
+        n, m = nick('oto'), nick('otu')
+        ou, uu = '9ZZAAAAOT', '9ZZAAAAOU'
+        now = int(time.time())
+        to, mark = f6.uid(la.nick), len(la.log)
+        f6.send(f':9ZZ EUID {n} 1 {now} +io u fake.host 0 {ou} fake.host * :o',
+                f':9ZZ EUID {m} 1 {now} +i u fake.host 0 {uu} fake.host * :u',
+                f':{ou} PRIVMSG {to} :hi',
+                f':{uu} PRIVMSG {to} :hi')
+        assert oper_tag_on(la, privmsg_from(n), mark) == '', \
+            'TS6 oper not tagged'
+        assert oper_tag_on(la, privmsg_from(m), mark) is None, \
+            'TS6 non-oper tagged'
+    finally:
+        f6.close()
 
 # --- CONFSET keeps the configuration file in sync ---
 # (A_CONF and a_conf() are defined above, with the #352 tests)
@@ -4385,6 +4818,133 @@ def websocket_over_tls_is_secure():
     w.wait(' 318 ')
     assert find(w.log, lambda l: ' 671 ' in l), \
         f'not a secure connection: {w.log[-8:]}'
+
+# --- draft/message-redaction (the test servers' window is 4 seconds) ---
+
+RC = 'draft/message-redaction'
+RCAPS = ALL + [RC]
+
+def redacts(ls):
+    return find(ls, lambda l: cmd_of(l) == 'REDACT')
+
+# send a line and return the msgid of its echo
+def sent_msgid(c, line):
+    c.send(line)
+    word = line.split(' ')[1] if line.startswith('@') else line.split(' ')[0]
+    l = wait_for(c, lambda l: cmd_of(l) == word)
+    assert l and tags_of(l).get('msgid'), f'no echo of {line!r}: {l}'
+    return tags_of(l)['msgid']
+
+# a channel where o (on b.test) is the chanop, with a member and a client
+# without the capability on each server
+def redact_channel():
+    o = client('ro', B, caps=RCAPS)
+    a = client('ra', A, caps=RCAPS)
+    x = client('rx', A, caps=ALL)
+    c = client('rc', B, caps=RCAPS)
+    d = client('rd', B, caps=ALL)
+    ch = f'#rd{next(_n)}'
+    join(ch, o)
+    join(ch, a, x, c, d)
+    return ch, o, a, x, c, d
+
+@test
+def redact_own_messages():
+    assert RC in CAPS, f'{RC} not offered: {sorted(CAPS)}'
+    ch, o, a, x, c, d = redact_channel()
+    for line in (f'PRIVMSG {ch} :oops', f'NOTICE {ch} :oops',
+                 f'@+draft/react=x TAGMSG {ch}'):
+        msgid = sent_msgid(a, line)
+        drain(o, x, c, d, t=0.3)
+        a.send(f'REDACT {ch} {msgid} :my bad')
+        la, lo, lx, lc, ld = drain(a, o, x, c, d, t=1.2)
+        for who, ls in (('self', la), ('chanop', lo), ('remote', lc)):
+            r = redacts(ls)
+            assert r and strip_tags(r[0]).startswith(f':{a.nick}!'), f'{who}: {ls}'
+            assert params_of(r[0]) == [ch, msgid, 'my bad'], f'{who}: {r}'
+        assert not redacts(lx) and not redacts(ld), f'sent without the cap: {lx} {ld}'
+
+    # a private message to a user on the other server, without a reason
+    msgid = sent_msgid(a, f'PRIVMSG {c.nick} :psst')
+    a.send(f'REDACT {c.nick} {msgid}')
+    la, lc = drain(a, c, t=1.2)
+    r = redacts(lc)
+    assert r and params_of(r[0]) == [c.nick, msgid], f'remote target: {lc}'
+    assert redacts(la), f'no REDACT back: {la}'
+
+    # it's gone now
+    a.send(f'REDACT {c.nick} {msgid}')
+    assert wait_for(a, lambda l: 'FAIL REDACT UNKNOWN_MSGID' in l), 'redacted twice'
+
+@test
+def redact_by_chanop_on_other_server():
+    ch, o, a, x, c, d = redact_channel()
+    msgid = sent_msgid(a, f'PRIVMSG {ch} :spam')
+    time.sleep(5)
+    o.send(f'REDACT {ch} {msgid} spam')
+    la, lo, lx, lc, ld = drain(a, o, x, c, d, t=1.2)
+    for who, ls in (('author', la), ('chanop', lo), ('member', lc)):
+        r = redacts(ls)
+        assert r and strip_tags(r[0]).startswith(f':{o.nick}!'), f'{who}: {ls}'
+        assert params_of(r[0]) == [ch, msgid, 'spam'], f'{who}: {r}'
+    assert not redacts(lx) and not redacts(ld), f'sent without the cap: {lx} {ld}'
+
+@test
+def redact_forbidden():
+    ch, o, a, x, c, d = redact_channel()
+    msgid = sent_msgid(a, f'PRIVMSG {ch} :mine')
+    c.send(f'REDACT {ch} {msgid}')
+    l = wait_for(c, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[:4] == ['REDACT', 'REDACT_FORBIDDEN', ch, msgid], l
+
+    # the recipient of a private message can't redact it either
+    msgid = sent_msgid(a, f'PRIVMSG {c.nick} :mine too')
+    c.send(f'REDACT {c.nick} {msgid}')
+    l = wait_for(c, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[:4] == ['REDACT', 'REDACT_FORBIDDEN', c.nick, msgid], l
+    ls = drain(a, o, x, d)
+    assert not any(redacts(l) for l in ls), f'REDACT sent anyway: {ls}'
+
+@test
+def redact_window_expired():
+    ch, o, a, x, c, d = redact_channel()
+    msgid = sent_msgid(a, f'PRIVMSG {ch} :old news')
+    time.sleep(5)
+    a.send(f'REDACT {ch} {msgid}')
+    l = wait_for(a, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[:5] == \
+        ['REDACT', 'REDACT_WINDOW_EXPIRED', ch, msgid, '4'], l
+    ls = drain(o, x, c, d)
+    assert not any(redacts(l) for l in ls), f'REDACT sent anyway: {ls}'
+
+@test
+def redact_unknown_msgid_and_target():
+    ch, o, a, x, c, d = redact_channel()
+    a.send(f'REDACT {ch} no-such-msgid')
+    l = wait_for(a, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[:4] == ['REDACT', 'UNKNOWN_MSGID', ch, 'no-such-msgid'], l
+
+    # someone outside the channel isn't told that the message exists
+    msgid = sent_msgid(a, f'PRIVMSG {ch} :members only')
+    e = client('re', A, caps=RCAPS)
+    e.send(f'REDACT {ch} {msgid}')
+    l = wait_for(e, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[1] == 'UNKNOWN_MSGID', l
+
+    # nor is a message found under the wrong target
+    a.send(f'REDACT {c.nick} {msgid}')
+    l = wait_for(a, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[1] == 'UNKNOWN_MSGID', l
+
+    a.send(f'REDACT #nowhere{next(_n)} {msgid}')
+    l = wait_for(a, lambda l: 'FAIL REDACT' in l)
+    assert l and params_of(l)[1] == 'INVALID_TARGET', l
+    ls = drain(o, x, c, d)
+    assert not any(redacts(l) for l in ls), f'REDACT sent anyway: {ls}'
+
+    # without the capability, there's no such command
+    x.send(f'REDACT {ch} {msgid}')
+    assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
 
 print()
 fails = [r for r in results if not r[1]]
