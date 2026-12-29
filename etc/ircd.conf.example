@@ -109,6 +109,10 @@
    #client_tag_deny = [ '*', '-typing' ]        # client-only tags (without the +) not to relay
                                                 # '*' blocks all; '-name' exempts one from '*'
 
+   #oper_tag = 'opers'                          # draft/oper tag on messages from opers: off,
+                                                # on (no value), 'opers' (account to opers
+                                                # only) or 'all' (account to everyone)
+
 # Channel options
 
 [ channels ]
@@ -134,6 +138,10 @@
 
     nickserv = 'NickServ'       # nickname of nick service. used by TS6 module
     saslserv = 'SaslServ'       # nickname of SASL service. used by SASL module
+
+    # services that aren't linked straight to this server with ircd = 'atheme'
+    # or 'pylink' (say, atheme behind charybdis). * and ? work.
+    #servers = [ 'services.example.net' ]
 
 # Accounts: with the Account module, juno is its own SASL agent and checks
 # accounts against an identity provider. See doc/config.md#accounts.

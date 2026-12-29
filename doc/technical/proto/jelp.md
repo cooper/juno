@@ -631,7 +631,7 @@ During [registration](#connection-setup), introduces the server.
 SERVER <SID> <name> <proto version> <version> <TS> :<description>
 ```
 
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
@@ -655,7 +655,7 @@ Introduces a server.
 ```
 
 * __source SID__ - parent server
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
