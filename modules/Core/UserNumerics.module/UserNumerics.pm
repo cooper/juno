@@ -145,8 +145,13 @@ sub init {
 }
 
 # RPL_ISUPPORT. See issue #96.
+#
+# this is passed a user or, before registration, a connection. the supported
+# event gets the user, or undef before registration, when tokens which depend
+# on the user (such as those from the connection class) are left out.
 sub rpl_isupport {
     my $user = shift;
+    $user = $user->user if $user->isa('connection');
     my $yes = '__ENABLE__';
 
     # fire the event
@@ -186,7 +191,7 @@ sub isp_core {
         CHANTYPES   => '#',
         CHANMODES   => &isp_chanmodes,
         MODES       => conf('channels', 'client_max_mode_params'),
-        CHANLIMIT   => '#:'.$user->conn->class_max('channel'),
+        CHANLIMIT   => $user ? '#:'.$user->conn->class_max('channel') : undef,
         NICKLEN     => conf('limit', 'nick'),
         MAXLIST     => $listmodes.q(:).conf('channels', 'max_bans'),
         NETWORK     => conf('server', 'network') // conf('network', 'name'),

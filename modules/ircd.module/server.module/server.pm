@@ -19,7 +19,7 @@ use feature 'switch';
 use parent 'Evented::Object';
 
 use modes;
-use utils qw(col v conf notice);
+use utils qw(col v conf notice ref_to_list irc_match);
 use Scalar::Util qw(looks_like_number blessed);
 
 our ($api, $mod, $me, $pool);
@@ -502,11 +502,19 @@ sub ircd_opt {
 }
 
 # true if this is a services server: the IRCd definition it was linked with
-# (the ircd option of its connect block) has is_services on. servers introduced
-# behind it inherit its IRCd, so they count too.
+# (the ircd option of its connect block) has is_services on, or its name
+# matches one of the servers listed in [ services ] (issue #352). servers
+# introduced behind a link inherit its IRCd, so servers behind services count
+# too; services behind an ordinary link have to be listed by name. names in the
+# pool are unique (check_new_server), so a listed name is only the server that
+# actually has it. the list is read each time, so a REHASH changes it.
 sub is_services {
     my $server = shift;
-    return $server->ircd_opt('is_services');
+    return 1 if $server->ircd_opt('is_services');
+    my @names = grep { defined && length }
+        ref_to_list(conf('services', 'servers'));
+    return 1 if @names && irc_match($server->{name}, @names);
+    return;
 }
 
 # CAP shortcuts

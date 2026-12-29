@@ -32,6 +32,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   (with the [Setname](modules.md#setname) module)
 * [UTF8ONLY](https://ircv3.net/specs/extensions/utf8-only)
   (with the [Utf8Only](modules.md#utf8only) module)
+* [extended-isupport](https://ircv3.net/specs/extensions/extended-isupport)
+  (draft, as `draft/extended-isupport`)
 
 ## Notes
 
@@ -75,3 +77,9 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   track accounts. Like other servers, the account field (`a`) is `0` for a
   user who isn't logged in, the idle time (`l`) is `0` for users on other
   servers, and the op level (`o`) is always `n/a`. Other empty fields are `*`.
+* `ISUPPORT` sends the `RPL_ISUPPORT` (005) list again. Before registration,
+  it is only accepted with `draft/extended-isupport`, and tokens that depend
+  on the connection class (`CHANLIMIT` and `MONITOR`) are left out until the
+  full list is sent at registration. With both `batch` and
+  `draft/extended-isupport`, every 005 is sent in a `draft/isupport` batch,
+  including those at registration and in reply to `VERSION`.
