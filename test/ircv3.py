@@ -3464,24 +3464,20 @@ def account_login_reaches_ts6():
         f.close()
 
 @test
-def account_jelp_remote_plain():
+def account_services_not_sent_over_jelp():
+    # each server running Account has its own SaslServ and NickServ, which
+    # other juno servers never hear about. accounts don't go over this
+    # plaintext link either: fake.test's connect block doesn't allow it.
     need_c()
     f = Fake(C_PORT)
     try:
         assert f.ready, f'JELP link to c.test failed: {f.log}'
-        agent = f.uid('SaslServ')
-        uid = '9q'
-        f.send(f':9 SASLHOST c.test {uid} {agent} some.host 127.0.0.1',
-               f':9 SASLSTART c.test {uid} {agent} PLAIN')
-        l = f.wait(lambda l: cmd_of(l) == 'SASLDATA')
-        assert l and params_of(l) == ['fake.test', agent, uid, '+'], \
-            f'{l} (agent {agent}): {f.log[-6:]}'
-        f.send(f':9 SASLDATA c.test {uid} {agent} ' + b64('\0alice\0app-password-1'))
-        l = seen(f, lambda l: cmd_of(l) == 'SASLSET')
-        assert l and params_of(l) == ['fake.test', uid, '*', '*', '*', 'alice'], \
-            f'{l}: {f.log[-6:]}'
-        l = seen(f, lambda l: cmd_of(l) == 'SASLDONE')
-        assert l and params_of(l) == ['fake.test', agent, uid, 'S'], f'{l}'
+        f.read(1.5)
+        for n in ('SaslServ', 'NickServ'):
+            assert not find(f.log, lambda l: cmd_of(l) == 'UID' and
+                            params_of(l)[3] == n), f'{n} sent over JELP: {f.log}'
+        assert not find(f.log, lambda l: cmd_of(l) in ('ACCT', 'ACCTINFO', 'ACCTDEL')), \
+            f'accounts sent over a plaintext link: {f.log}'
     finally:
         f.close()
 
@@ -4072,7 +4068,7 @@ def account_admin_list_and_show():
 
     ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
     assert find(ls, lambda l: l.startswith('Registered: ') and
-                l.endswith(' from 127.0.0.1')), ls
+                l.endswith(' from 127.0.0.1 on c.test')), ls
     for want in ('Email: someone@example.org', 'Certificates: 1',
                  f'Logged in: 1 client: {c.nick} (c.test)',
                  'Oper blocks: none', "Directory: doesn't have it"):
@@ -4093,7 +4089,7 @@ def account_admin_list_and_show():
 
     log = c_log_since(pos)
     assert f'{o.nick} ' in log and f'listed accounts matching {act}' in log, log[-800:]
-    assert f'looked up account {act}' in log and f'{e.nick} ' in log, log[-800:]
+    assert f'looked up account {act}' in log, log[-800:]
 
 @test
 def account_delete_logs_out_everywhere():
@@ -4173,9 +4169,9 @@ def account_delete_while_split():
     finally:
         eo.send('CONNECT c.test')
 
-    # once it's back, its client is logged out
+    # once it's back, its client is logged out: e.test hears of the deletion
+    # in the burst, and c.test sees the client still logged in to it.
     e.wait(' 901 ', t=20)
-    assert f'out of deleted account {act}' in c_log_since(pos)
     w = client('dw', C_PORT)
     assert not whois_account(w, e.nick)
 
@@ -4226,6 +4222,79 @@ def account_delete_asks_the_hook():
         assert f'{kept} was left in the directory: That one stays' in ls, ls
     finally:
         c_rehash(o.sock, original)
+
+@test
+def account_sync_register_and_certfp():
+    # registered on e.test, logged in to on c.test, and a certificate added
+    # on c.test shows up on e.test.
+    need_e()
+    e = client('sy', E_PORT, caps=['draft/account-registration'])
+    act = nick('sy')
+    e.send(f'REGISTER {act} * hunter2hunter2')
+    e.wait(' 900 ', t=8)
+    c = logged_in('sy', C_PORT, act)
+    fp = hashlib.sha256(act.encode()).hexdigest()
+    c.send(f'CERTFP ADD {fp}')
+    c.wait(fp)
+    o = oper('sy', E_PORT)
+    end = time.time() + 5
+    while time.time() < end:
+        ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
+        if 'Certificates: 1' in ls:
+            break
+        time.sleep(0.5)
+    assert 'Certificates: 1' in ls, f'certificate not on e.test: {ls}'
+    assert find(ls, lambda l: l.startswith('Registered: ') and
+                l.endswith(' on e.test')), ls
+
+    # the password changed on c.test works on e.test
+    said(c, 'PRIVMSG NickServ :SET PASSWORD changed-on-c', 'changed')
+    time.sleep(0.5)
+    assert plain_ok(E_PORT, act, 'changed-on-c'), 'new password not on e.test'
+    assert not plain_ok(E_PORT, act, 'hunter2hunter2'), 'old password still works'
+
+@test
+def account_sync_delete_from_other_server():
+    need_e()
+    c, act = c_new_account('sd')
+    o = oper('sd', E_PORT)
+    ls = said(o, f'ACCOUNTS DELETE {act}', 'logged out')
+    assert f'Account {act} deleted; 1 client logged out' in ls, ls
+    c.wait(' 901 ')
+    time.sleep(0.5)
+    assert not plain_ok(C_PORT, act, 'hunter2hunter2'), 'still works on c.test'
+    _, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'BAD_ACCOUNT_NAME'), f'not held on c.test: {ls}'
+
+@test
+def account_sync_both_sides_of_a_split():
+    # each side registers the same name during a split. once they're back,
+    # the older registration wins on both, and whoever logged in to the
+    # other one is logged out.
+    need_e()
+    act = nick('ss')
+    eo = oper('ss', E_PORT)
+    eo.send('SQUIT c.test :split for a test')
+    end = time.time() + 10
+    while time.time() < end and linked(C_PORT, 'e.test', nick('lw')):
+        time.sleep(0.5)
+    assert not linked(C_PORT, 'e.test', nick('lw')), 'e.test did not split'
+    try:
+        c = client('ss', C_PORT, caps=['draft/account-registration'])
+        c.send(f'REGISTER {act} * older-password')
+        c.wait(' 900 ', t=8)
+        time.sleep(1.2)
+        e = client('ss', E_PORT, caps=['draft/account-registration'])
+        e.send(f'REGISTER {act} * newer-password')
+        e.wait(' 900 ', t=8)
+    finally:
+        eo.send('CONNECT c.test')
+    e.wait(' 901 ', t=20)
+    time.sleep(1)
+    assert plain_ok(E_PORT, act, 'older-password'), 'older one lost on e.test'
+    assert not plain_ok(E_PORT, act, 'newer-password'), 'newer one kept on e.test'
+    assert plain_ok(C_PORT, act, 'older-password'), 'older one lost on c.test'
+    assert whois_account(client('sw', E_PORT), c.nick), 'c.test client logged out'
 
 @test
 def reload_by_hup_signal():

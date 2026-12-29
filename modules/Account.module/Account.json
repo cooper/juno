@@ -19,5 +19,5 @@
    "description" : "built-in account services backed by an identity provider",
    "name" : "Account",
    "package" : "M::Account",
-   "version" : "1.2"
+   "version" : "1.3"
 }
