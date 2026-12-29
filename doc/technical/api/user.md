@@ -599,7 +599,7 @@ Returns the new nick TS if the nick was changed successfully. This can fail if
 it is invalid or already taken. Note that true is returned if the new nick is
 the same as it was already.
 
-### $user->do_nick($new_nick, $new_nick_ts)
+### $user->do_nick_local($new_nick, $new_nick_ts)
 
 Local version.
 
