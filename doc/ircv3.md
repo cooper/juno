@@ -16,6 +16,8 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
   (`$r:account`; see [Core::Matchers](modules.md#core))
 * [extended-join](https://ircv3.net/specs/extensions/extended-join)
 * [away-notify](https://ircv3.net/specs/extensions/away-notify)
+* [pre-away](https://ircv3.net/specs/extensions/pre-away)
+  (draft, as `draft/pre-away`)
 * [chghost](https://ircv3.net/specs/extensions/chghost)
 * [echo-message](https://ircv3.net/specs/extensions/echo-message)
 * [invite-notify](https://ircv3.net/specs/extensions/invite-notify)
@@ -32,12 +34,20 @@ juno supports the following [IRCv3](http://ircv3.net) extensions.
 * [standard-replies](https://ircv3.net/specs/extensions/standard-replies)
 * [setname](https://ircv3.net/specs/extensions/setname)
   (with the [Setname](modules.md#setname) module)
+* [message-redaction](https://ircv3.net/specs/extensions/message-redaction)
+  (draft, as `draft/message-redaction`; with the [Redact](modules.md#redact)
+  module)
 * [UTF8ONLY](https://ircv3.net/specs/extensions/utf8-only)
   (with the [Utf8Only](modules.md#utf8only) module)
 * [extended-isupport](https://ircv3.net/specs/extensions/extended-isupport)
   (draft, as `draft/extended-isupport`)
 
 ## Notes
+
+* With `draft/pre-away`, `AWAY` is accepted before registration, and the user
+  starts out away. `AWAY *` means not present, for no particular reason. It is
+  relayed between servers as `*`, but clients without `draft/pre-away` see
+  `Not present` in `RPL_AWAY` (301) and in `AWAY` for `away-notify`.
 
 * Message tags are only relayed over JELP links. TS6 has no message tags, so
   `TAGMSG` is not sent to TS6 servers, and messages from them get a new `msgid`

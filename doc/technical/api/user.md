@@ -640,6 +640,10 @@ __%opts__
 A local source user with the `echo-message` capability gets the message back
 as it was delivered, with the same tags.
 
+Once sent, the target user fires `privmsg`, `notice`, or `tagmsg` with
+`($source, $message, $tags)`, where `$tags` is the hashref of the message's
+tags.
+
 ### $user->do_privmsgnotice_local($command, $source, $message, %opts)
 
 Local version.
@@ -949,6 +953,8 @@ user::sendfrom_to_many($user->full, 'NICK steve', $opts, @users);
 * __$from__ - source of the message. this can be a string, a server object, or
   a user object. a user's [message tags](#user-message_tags) are added.
 * __$line__ - line of data WITHOUT a suffixing newline and carriage return.
+  this may also be a code reference, which is called with each user and
+  returns the line (or message object) for that user.
 * __\%opts__ - _optional_, a hash reference of options.
 * __@users__ - list of users to send the data to.
 
@@ -964,6 +970,19 @@ user::sendfrom_to_many($user->full, 'NICK steve', $opts, @users);
   capability specified by the `cap` option.
 * __batch__ - _optional_, batch that this message belongs to, as returned by
   [`message->new_batch()`](message.md#message-new_batchbatch_type-params).
+
+### away_reason_for($reason, $to)
+
+Returns an away reason as it should be shown to the user `$to`. An away reason
+of `*` means the user isn't present, for no particular reason (IRCv3
+`draft/pre-away`). Users without that capability, including all remote users,
+get `Not present` instead.
+
+`RPL_AWAY` and the `AWAY` messages for `away-notify` already use it.
+
+```perl
+my $reason = user::away_reason_for($user->{away}, $to);
+```
 
 ### sendfrom_to_all($from, $line)
 
