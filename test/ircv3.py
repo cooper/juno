@@ -860,6 +860,17 @@ def monitor_isupport_and_duplicates():
     assert lst and lst[0].split(' :', 1)[1].lower().split(',').count(t.lower()) == 1, lst
 
 @test
+def monitor_skips_empty_targets():
+    c = client('me', A, caps=[])
+    t1, t2 = nick('mt'), nick('mt')
+    c.send(f'MONITOR + {t1},,{t2},')
+    c.read(0.5)
+    c.send('MONITOR L')
+    lst = find(c.read(0.8), lambda l: ' 732 ' in l)
+    got = ','.join(l.split(' :', 1)[1] for l in lst).lower().split(',')
+    assert sorted(got) == sorted([t1.lower(), t2.lower()]), lst
+
+@test
 def monitor_quit_is_offline_and_remove_is_per_user():
     tn = nick('mq')
     w1 = client('mw', A, caps=[])
