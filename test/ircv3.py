@@ -4679,6 +4679,30 @@ def redact_unknown_msgid_and_target():
     x.send(f'REDACT {ch} {msgid}')
     assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
 
+# +l nan isn't a limit. it used to be set as NaN, and then no one could join.
+@test
+def limit_rejects_nan():
+    op = client('ln', caps=[])
+    ch = f'#ln{next(_n)}'
+    join(ch, op)
+    for bad in ('nan', 'NaN', '-5', 'x'):
+        op.send(f'MODE {ch} +l {bad}')
+    drain(op)
+    modes = chan_state(op, ch)[0]
+    assert modes and 'l' not in modes[0][1], f'limit set: {modes}'
+    u = client('lu', caps=[])
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: ' 366 ' in l or ' 471 ' in l)
+    assert l and ' 366 ' in l, f'could not join: {l}'
+
+    # a real limit still works
+    op.send(f'MODE {ch} +l 2')
+    op.wait(f' MODE {ch} +l 2')
+    v = client('lv', caps=[])
+    v.send(f'JOIN {ch}')
+    l = wait_for(v, lambda l: ' 366 ' in l or ' 471 ' in l)
+    assert l and ' 471 ' in l, f'joined a full channel: {l}'
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
