@@ -1739,7 +1739,7 @@ sub userhost {
         next unless $usr;
         my $oper = $usr->is_mode('ircop') ? '*' : '';
         my $away = exists $usr->{away}    ? '-' : '+';
-        push @strs, $usr->{nick}."$oper=$away".$usr->full;
+        push @strs, "$$usr{nick}$oper=$away$$usr{ident}\@$$usr{cloak}";
     }
 
     $user->numeric(RPL_USERHOST => join ' ', @strs);
