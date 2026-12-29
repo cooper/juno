@@ -4679,6 +4679,20 @@ def redact_unknown_msgid_and_target():
     x.send(f'REDACT {ch} {msgid}')
     assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
 
+# RFC 2812 3.6.8: each reply is <nick>['*']'='<'+'|'-'><user>@<host>,
+# with no nick! before the user@host
+@test
+def userhost_reply_format():
+    c, t = client('uh'), client('ut')
+    t.send('AWAY :gone')
+    t.wait(' 306 ')
+    c.send(f'WHOIS {t.nick}')
+    w = params_of(c.wait(' 311 '))
+    c.send(f'USERHOST {c.nick} {t.nick} nobody{next(_n)}')
+    l = c.wait(' 302 ')
+    got = params_of(l)[-1].split()
+    assert got == [f'{c.nick}=+{w[2]}@{w[3]}', f'{t.nick}=-{w[2]}@{w[3]}'], l
+
 print()
 fails = [r for r in results if not r[1]]
 print(f"{len(results) - len(fails)}/{len(results)} passed")
