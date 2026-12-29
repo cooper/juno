@@ -28,10 +28,11 @@ our ($msgid_base, $msgid_counter);
 # tags which are sent only to clients with a specific capability.
 # every other tag (msgid, bot, client-only tags, etc.) requires message-tags.
 our %tag_caps = (
-    account => 'account-tag',
-    batch   => 'batch',
-    label   => 'labeled-response',
-    time    => 'server-time'
+    account       => 'account-tag',
+    batch         => 'batch',
+    label         => 'labeled-response',
+    time          => 'server-time',
+    'draft/oper'  => 'draft/oper-tag'
 );
 
 # message->new('data')
@@ -173,6 +174,33 @@ sub _tag_visible {
     return $target->has_cap($tag_caps{$tag} // 'message-tags');
 }
 
+# the value of a tag as this user or connection sees it. the draft/oper value
+# (the oper's account) is only for opers, unless [ users ] oper_tag is 'all';
+# everyone else gets the tag without a value.
+sub _tag_value {
+    my ($target, $tag, $value) = @_;
+    return $value if !$target || $tag ne 'draft/oper';
+    return $value if ref $value && $value == $TRUE;
+    return $value if (conf('users', 'oper_tag') // '') eq 'all';
+    my $user = $target->isa('user') ? $target : $target->{type};
+    return $value if blessed $user && $user->isa('user') &&
+        $user->is_mode('ircop');
+    return $TRUE;
+}
+
+# the draft/oper tag for messages from a user, or nothing if the user isn't an
+# oper or the tag is off. its value is the oper's account, if they're logged in
+# and [ users ] oper_tag is 'opers' or 'all'; otherwise it has no value.
+# https://ircv3.net/specs/extensions/oper-tag
+sub oper_tag {
+    my $user = shift;
+    return if !$user->is_mode('ircop');
+    my $setting = conf('users', 'oper_tag') or return;
+    return $user->{account}{name}
+        if $user->{account} && ($setting eq 'opers' || $setting eq 'all');
+    return $TRUE;
+}
+
 # fetch or construct data
 #
 # $target is the user or connection that the data is being sent to, if any.
@@ -191,7 +219,7 @@ sub data {
         (substr($a, 0, 1) eq '+') <=> (substr($b, 0, 1) eq '+') || $a cmp $b
     } grep { defined $tags->{$_} && _tag_visible($target, $_) } keys %$tags;
     push @parts, '@'.join ';', map {
-        my $value = $tags->{$_};
+        my $value = _tag_value($target, $_, $tags->{$_});
         ref $value && $value == $TRUE ? $_ : "$_="._escape_value($value)
     } @tags if @tags;
 
@@ -343,6 +371,8 @@ sub privmsgnotice_tags {
     if ($source->isa('user')) {
         $tags{account} = $source->{account}{name} if $source->{account};
         $tags{bot} = $TRUE if $source->is_mode('bot');
+        my $oper = oper_tag($source);
+        $tags{'draft/oper'} = $oper if defined $oper;
     }
 
     return \%tags;

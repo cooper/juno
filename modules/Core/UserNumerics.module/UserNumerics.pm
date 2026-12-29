@@ -46,7 +46,7 @@ our %user_numerics = (
     RPL_LUSEROP          => [252, '%d :operators online'                                                  ],
     RPL_LUSERUNKNOWN     => [253, '%d :unknown connections'                                               ],
     RPL_LUSERCHANNELS    => [254, '%d :channels formed'                                                   ],
-    RPL_LUSERME          => [255, 'I have %d clients and %d servers'                                      ],
+    RPL_LUSERME          => [255, ':I have %d clients and %d servers'                                     ],
     RPL_ADMINME          => [256, ':Administrative info about %s'                                         ],
     RPL_ADMINLOC1        => [257, ':%s'                                                                   ],
     RPL_ADMINLOC2        => [258, ':%s'                                                                   ],
@@ -55,7 +55,7 @@ our %user_numerics = (
     RPL_LOCALUSERS       => [265, '%d %d :Current local users %d, max %d'                                 ],
     RPL_GLOBALUSERS      => [266, '%d %d :Current global users %d, max %d'                                ],
     RPL_WHOISCERTFP      => [276, '%s :has client certificate fingerprint %s'                             ],
-    RPL_AWAY             => [301, '%s :%s'                                                                ],
+    RPL_AWAY             => [301, \&rpl_away                                                              ],
     RPL_USERHOST         => [302, ':%s'                                                                   ],
     RPL_ISON             => [303, ':%s'                                                                   ],
     RPL_UNAWAY           => [305, ':You are no longer marked as away'                                     ],
@@ -89,9 +89,9 @@ our %user_numerics = (
     RPL_ENDOFNAMES       => [366, '%s :End of NAMES list'                                                 ],
     RPL_BANLIST          => [367, '%s %s %s %d'                                                           ],
     RPL_ENDOFBANLIST     => [368, '%s :End of channel ban list'                                           ],
-    RPL_INFO             => [372, ':%s'                                                                   ],
+    RPL_INFO             => [371, ':%s'                                                                   ],
     RPL_MOTD             => [372, ':- %s'                                                                 ],
-    RPL_ENDOFINFO        => [374, 'End of INFO list'                                                      ],
+    RPL_ENDOFINFO        => [374, ':End of INFO list'                                                     ],
     RPL_MOTDSTART        => [375, ':%s Message of the day'                                                ],
     RPL_ENDOFMOTD        => [376, ':End of message of the day'                                            ],
     RPL_WHOISMODES       => [379, '%s :is using modes %s'                                                 ],
@@ -271,6 +271,13 @@ sub rpl_time {
     my ($user, $ts) = @_;
     my $time = POSIX::strftime('%A %B %d %Y %H:%M:%S %z (%Z)', localtime $ts);
     return "$$me{name} :$time";
+}
+
+# RPL_AWAY. 'AWAY *' is shown as something readable to users without
+# draft/pre-away.
+sub rpl_away {
+    my ($user, $nick, $reason) = @_;
+    return "$nick :".user::away_reason_for($reason, $user);
 }
 
 $mod

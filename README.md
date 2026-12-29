@@ -157,6 +157,7 @@ usage: ./juno [action]
     rehash      rehash the server configuration file
     reload      reload the server's code, like the RELOAD command
     mkpasswd    runs the password generator
+    backup FILE copy the database to FILE, even while running
     dev         various developer actions (./juno dev help)
     help        print this information
 ```
@@ -191,6 +192,9 @@ usage: ./juno [action]
   `pbkdf2`), which oper blocks accept; connect blocks still take only the
   unsalted ones.
 
+* __backup__: Writes a consistent copy of the database to a file, without
+  stopping the server. See [Backing up and restoring](#backing-up-and-restoring).
+
 * __dev__: Includes a number of subcommand tools for developers; see
   `./juno dev help`.
 
@@ -212,6 +216,55 @@ git checkout <desired release tag>
 1. `/UPDATE`
 2. `/CHECKOUT <desired release tag>`
 3. `/RELOAD`
+
+## Backing up and restoring
+
+Everything juno keeps across restarts is in one SQLite database,
+`db/conf.db`: accounts (passwords, certificate fingerprints and deleted names),
+permanent channels, bans, and changes made with `CONFSET`. Copying that file
+with `cp` while the server is running can catch it in the middle of a write, so
+back it up with:
+
+```
+./juno backup /somewhere/safe/juno-2026-12-20.db
+```
+
+It copies the database in a single read transaction, so the copy is the
+database as it was at one moment (the server's writes wait the moment it
+takes). It checks the copy (SQLite's integrity check, and the same number of
+rows in every table) before giving it the name you asked for, and it won't
+overwrite a file that's already there. Only you can read the copy, since it has
+password hashes and email addresses in it. `bin/backup RUN_DIR FILE` is the same
+thing for a server in another directory, which is handy from cron.
+
+To restore a copy:
+
+1. Stop the server: `./juno stop`.
+2. Move the old database aside, along with anything beside it:
+   `mkdir db/old && mv db/conf.db* db/old/`. A leftover `conf.db-journal`
+   would be played back onto the restored copy and damage it.
+3. Put the copy in its place: `cp /somewhere/safe/juno-2026-12-20.db db/conf.db`.
+4. Start the server: `./juno start`.
+
+The same steps restore it onto a different server of the same network, for
+example to move a server to a new machine, with two things to check first:
+
+* The data is only used by the modules that keep it, so the new server needs
+  them in its `[ api ]` block too: `Account` for accounts,
+  `Channel::Permanent` for permanent channels and the `Ban` modules for bans.
+* `CONFSET` changes are stored in the database and take precedence over the
+  configuration files, so the copy brings the old server's along. Look at them
+  with `sqlite3 db/conf.db 'SELECT * FROM configuration'` before starting the
+  server, and remove any that don't belong on the new one (or all of them, with
+  `DELETE FROM configuration`).
+
+The database isn't all a server needs. Keep these too:
+
+* The configuration: `etc/ircd.conf`, everything it includes (like
+  `etc/class.conf`), and the MOTD file.
+* The TLS certificate and key, `etc/ssl/cert.pem` and `etc/ssl/key.pem`
+  unless the `[ ssl ]` block says otherwise. The key is a secret, so keep its
+  copy somewhere as private as the server itself.
 
 # Information
 

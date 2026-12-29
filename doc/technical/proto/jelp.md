@@ -631,7 +631,7 @@ During [registration](#connection-setup), introduces the server.
 SERVER <SID> <name> <proto version> <version> <TS> :<description>
 ```
 
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
@@ -655,7 +655,7 @@ Introduces a server.
 ```
 
 * __source SID__ - parent server
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
@@ -1223,6 +1223,26 @@ Used upon adding a new ban and during burst in response to [`BANIDK`](#banidk).
 ### MODEREQ
 
 Used for [MODESYNC](https://github.com/cooper/juno/issues/63).
+
+### REDACT
+
+Propagates an IRCv3
+[message redaction](https://ircv3.net/specs/extensions/message-redaction).
+
+[Propagation](#propagation): _broadcast_
+
+```
+:<UID> REDACT <target> <msgid> [:<reason>]
+```
+
+* __UID__ - the user deleting the message.
+* __target__ - the channel name or UID the message was sent to.
+* __msgid__ - the `msgid` of the message.
+* __reason__ - _optional_, the reason given.
+
+The source's server has already checked that the user may delete the message,
+so the others deliver it to their local users with the
+`draft/message-redaction` capability without checking again.
 
 ### SASLDATA
 ### SASLDONE

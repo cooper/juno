@@ -69,6 +69,7 @@
 
     Monitor                     # IRCv3 client availability notifications
     #Setname                    # IRCv3 real name changes (SETNAME)
+    #Redact                     # IRCv3 message redaction (REDACT, draft)
     #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
     DNSBL                       # Built-in host blacklist checking
     #LOLCAT                     # SPEEK LIEK A LOLCATZ!
@@ -107,6 +108,10 @@
 
    #client_tag_deny = [ '*', '-typing' ]        # client-only tags (without the +) not to relay
                                                 # '*' blocks all; '-name' exempts one from '*'
+
+   #oper_tag = 'opers'                          # draft/oper tag on messages from opers: off,
+                                                # on (no value), 'opers' (account to opers
+                                                # only) or 'all' (account to everyone)
 
 # Channel options
 

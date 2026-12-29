@@ -189,6 +189,7 @@ modules, see [this document](modules.md).
 
         Monitor                     # IRCv3 client availability notifications
         #Setname                    # IRCv3 real name changes (SETNAME)
+        #Redact                     # IRCv3 message redaction (REDACT, draft)
         #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
         DNSBL                       # Built-in host blacklist checking
         #LOLCAT                     # SPEEK LIEK A LOLCATZ!
@@ -449,7 +450,37 @@ can't match them. See [oper flags](oper_flags.md) and
 
         client_tag_deny = [ '*', '-typing' ]        # client-only tags to block
 
+        oper_tag        = on                        # draft/oper tag on messages from opers
+
         require_account = off                       # must log in to connect
+
+`client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
+relayed, by name without the `+`. `'*'` blocks all of them, and a name with a
+`-` in front exempts it from `'*'`. The example above blocks every client-only
+tag except `+typing`, and `[ 'typing' ]` would block just `+typing`. Blocked
+tags are stripped from `PRIVMSG`, `NOTICE`, and `TAGMSG`, and a `TAGMSG` from
+a local user whose tags are all blocked is dropped. The list is advertised to
+clients as `CLIENTTAGDENY` in `RPL_ISUPPORT` (without duplicates or entries
+that have no effect). Messages from other servers are filtered too, so use the
+same list on every server. By default nothing is blocked.
+
+`oper_tag` controls the `draft/oper` tag that clients with the
+`draft/oper-tag` capability see on messages from IRC operators (see
+[IRCv3](ircv3.md)):
+
+* `off`: no tag.
+* `on` (the default): the tag without a value, which says only that the sender
+  is an oper, as `WHOIS` already shows.
+* `'opers'`: the tag's value is the oper's account name, but only for clients
+  that are opers themselves. Everyone else gets the tag without a value.
+* `'all'`: the tag's value is the oper's account name, for everyone.
+
+An oper who isn't logged in to an account always gets the tag without a value.
+The value is the account rather than the oper block's name because every
+server knows a user's account, including for opers on other servers and on
+TS6 links, and it doesn't give away the name used with `OPER`. Each server
+adds the tag to what it sends its own clients, so set it the same way on every
+server.
 
 With `require_account` on, a client can't finish connecting until it has
 logged in to an account, with SASL or with
@@ -466,16 +497,6 @@ an account, and `on` requires one only of them. Clients with
 while no class sets `require_account = off` (the class isn't known until
 registration). Logging in needs a SASL agent:
 the [Account](modules.md#account) module or services.
-
-`client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
-relayed, by name without the `+`. `'*'` blocks all of them, and a name with a
-`-` in front exempts it from `'*'`. The example above blocks every client-only
-tag except `+typing`, and `[ 'typing' ]` would block just `+typing`. Blocked
-tags are stripped from `PRIVMSG`, `NOTICE`, and `TAGMSG`, and a `TAGMSG` from
-a local user whose tags are all blocked is dropped. The list is advertised to
-clients as `CLIENTTAGDENY` in `RPL_ISUPPORT` (without duplicates or entries
-that have no effect). Messages from other servers are filtered too, so use the
-same list on every server. By default nothing is blocked.
 
 ## Channel options
 
@@ -529,6 +550,24 @@ configuration.
         saslserv_allow_reauthentication = on    # allow reauthentication?
         saslserv_max_failures = 3               # SASL failures before dropping
 
+        # PLAIN sends the password itself, so it's only offered to clients
+        # connected with TLS. Turn this off only if plaintext connections
+        # can't be overheard (say, they only come from a local bouncer).
+        saslserv_plain_tls_only = on
+
+        # Failures are also counted across connections, per address (IPv6 by
+        # /64) and, with the Account module, per account. Past either limit,
+        # a client has to wait saslserv_backoff seconds before trying again,
+        # and each failure after that doubles the wait, up to
+        # saslserv_backoff_max. An account that's waiting is refused without
+        # asking the identity provider, so guessing can't lock it out there.
+        # Failures are forgotten after saslserv_backoff_max seconds without
+        # one (past any wait). 0 turns a limit off.
+        saslserv_ip_failures      = 10
+        saslserv_account_failures = 5
+        saslserv_backoff          = 60
+        saslserv_backoff_max      = 3600
+
         servers = [ 'services.example.net', '*.relay' ]
                                     # TS6 servers that are services wherever
                                     # they are on the network. * and ? work.
@@ -546,7 +585,8 @@ server with a matching name is trusted with logins. Changes take effect on
 
 Used by the [Account](modules.md#account) module, which makes juno its own SASL
 agent. Accounts can have a local password stored by juno, live in an identity
-provider, or both. `PLAIN` is always offered; the other mechanisms only if what
+provider, or both. `PLAIN` is always offered (over TLS, unless
+`saslserv_plain_tls_only` is off); the other mechanisms only if what
 they need is configured.
 
     [ accounts ]
