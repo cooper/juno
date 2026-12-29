@@ -55,7 +55,9 @@ sub cmode_limit {
     $mode->{param} = int $mode->{param};
 
     # it's nan. it compares false to everything, so it would pass every check
-    # below, and then no one could join. (it stringifies as NaN, not nan.)
+    # below, and then no one could join. checking eq 'nan' isn't enough: since
+    # perl 5.22 it stringifies as NaN, and before that it was whatever the C
+    # library printed (nan, -nan, 1.#IND...).
     return if $mode->{param} != $mode->{param};
 
     $mode->{param} = $MAX if $mode->{param} > $MAX;
