@@ -1652,6 +1652,25 @@ def topics_are_bursted():
     finally:
         f.close()
 
+# TOPIC #channel : clears the topic, here and on the other server
+@test
+def topic_can_be_cleared():
+    a = client('tc', A, caps=[])
+    b = client('tc', B, caps=[])
+    ch = f'#tc{next(_n)}'
+    join(ch, a, b)
+    a.send(f'TOPIC {ch} :soon gone')
+    for c in (a, b):
+        c.wait(f' TOPIC {ch} :soon gone')
+    a.send(f'TOPIC {ch} :')
+    for c in (a, b):
+        l = c.wait(f' TOPIC {ch} ')
+        assert params_of(l)[-1] == '', f'{c.nick}: not cleared: {l}'
+    for c in (a, b):
+        c.send(f'TOPIC {ch}')
+        l = c.wait(f' {ch} ')
+        assert cmd_of(l) == '331', f'{c.nick}: topic still set: {l}'
+
 # --- channel names ---
 
 # the RPL_LIST lines a client gets
@@ -1792,6 +1811,18 @@ def invite_with_space_in_channel_name_rejected():
     lt = drain(t)[0]
     assert not find(lt, lambda l: cmd_of(l) == 'JOIN'), \
         f'{t.nick} joined invite-only {ch}: {lt}'
+
+@test
+def kick_user_not_in_channel_441_order():
+    # ERR_USERNOTINCHANNEL is <nick> <channel>, as it is for MODE +o
+    op = client('ko', A, caps=[])
+    t = client('kt', A, caps=[])
+    ch = f'#ko{next(_n)}'
+    join(ch, op)
+    op.send(f'KICK {ch} {t.nick} :bye')
+    l = find(drain(op)[0], lambda l: cmd_of(l) == '441')
+    assert l and params_of(l[0])[:3] == [op.nick, t.nick, ch], \
+        f'bad ERR_USERNOTINCHANNEL: {l}'
 
 @test
 def bad_channel_names_from_jelp_ignored():
@@ -2553,6 +2584,51 @@ def channel_key_refuses_wrong_key():
     u.send(f'JOIN {ch} sesame')
     l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '475'))
     assert l and cmd_of(l) == 'JOIN', f'right key refused: {l}'
+
+@test
+def channel_keys_match_channels_in_order():
+    # JOIN #a,#b,#c keyA,keyB: each key goes with the channel in the same
+    # position, and a channel past the end of the key list gets no key.
+    op = client('kmo', A)
+    u = client('kmu', A)
+    a, b, c = (f'#keys{next(_n)}' for _ in range(3))
+    join(a, op)
+    join(b, op)
+    join(c, op)
+    op.send(f'MODE {a} +k alpha')
+    op.wait(f'MODE {a} +k ')
+    op.send(f'MODE {b} +k beta')
+    op.wait(f'MODE {b} +k ')
+    u.send(f'JOIN {a},{b},{c} alpha,beta')
+    got = {}
+    end = time.time() + 5
+    while len(got) < 3 and time.time() < end:
+        for l in u.read(0.3):
+            if cmd_of(l) in ('JOIN', '475'):
+                p = params_of(l)
+                got[p[0] if cmd_of(l) == 'JOIN' else p[1]] = cmd_of(l)
+    assert got == {a: 'JOIN', b: 'JOIN', c: 'JOIN'}, \
+        f'want all three joined, got {got}'
+
+# --- invite only (+i) ---
+
+@test
+def invite_only_refuses_uninvited():
+    op = client('io', A, caps=[])
+    u = client('iu', A, caps=[])
+    ch = '#io' + str(next(_n))
+    join(ch, op)
+    op.send(f'MODE {ch} +i')
+    op.wait(f'MODE {ch} +i')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '472', '473'))
+    assert l and cmd_of(l) == '473', \
+        f'want ERR_INVITEONLYCHAN (473), got {l}'
+    op.send(f'INVITE {u.nick} {ch}')
+    u.wait(' INVITE ')
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: cmd_of(l) in ('JOIN', '473'))
+    assert l and cmd_of(l) == 'JOIN', f'invited user refused: {l}'
 
 # --- wildcard masks ---
 
@@ -3388,24 +3464,20 @@ def account_login_reaches_ts6():
         f.close()
 
 @test
-def account_jelp_remote_plain():
+def account_services_not_sent_over_jelp():
+    # each server running Account has its own SaslServ and NickServ, which
+    # other juno servers never hear about. accounts don't go over this
+    # plaintext link either: fake.test's connect block doesn't allow it.
     need_c()
     f = Fake(C_PORT)
     try:
         assert f.ready, f'JELP link to c.test failed: {f.log}'
-        agent = f.uid('SaslServ')
-        uid = '9q'
-        f.send(f':9 SASLHOST c.test {uid} {agent} some.host 127.0.0.1',
-               f':9 SASLSTART c.test {uid} {agent} PLAIN')
-        l = f.wait(lambda l: cmd_of(l) == 'SASLDATA')
-        assert l and params_of(l) == ['fake.test', agent, uid, '+'], \
-            f'{l} (agent {agent}): {f.log[-6:]}'
-        f.send(f':9 SASLDATA c.test {uid} {agent} ' + b64('\0alice\0app-password-1'))
-        l = seen(f, lambda l: cmd_of(l) == 'SASLSET')
-        assert l and params_of(l) == ['fake.test', uid, '*', '*', '*', 'alice'], \
-            f'{l}: {f.log[-6:]}'
-        l = seen(f, lambda l: cmd_of(l) == 'SASLDONE')
-        assert l and params_of(l) == ['fake.test', agent, uid, 'S'], f'{l}'
+        f.read(1.5)
+        for n in ('SaslServ', 'NickServ'):
+            assert not find(f.log, lambda l: cmd_of(l) == 'UID' and
+                            params_of(l)[3] == n), f'{n} sent over JELP: {f.log}'
+        assert not find(f.log, lambda l: cmd_of(l) in ('ACCT', 'ACCTINFO', 'ACCTDEL')), \
+            f'accounts sent over a plaintext link: {f.log}'
     finally:
         f.close()
 
@@ -4088,7 +4160,7 @@ def account_admin_list_and_show():
 
     ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
     assert find(ls, lambda l: l.startswith('Registered: ') and
-                l.endswith(' from 127.0.0.1')), ls
+                l.endswith(' from 127.0.0.1 on c.test')), ls
     for want in ('Email: someone@example.org', 'Certificates: 1',
                  f'Logged in: 1 client: {c.nick} (c.test)',
                  'Oper blocks: none', "Directory: doesn't have it"):
@@ -4109,7 +4181,7 @@ def account_admin_list_and_show():
 
     log = c_log_since(pos)
     assert f'{o.nick} ' in log and f'listed accounts matching {act}' in log, log[-800:]
-    assert f'looked up account {act}' in log and f'{e.nick} ' in log, log[-800:]
+    assert f'looked up account {act}' in log, log[-800:]
 
 @test
 def account_delete_logs_out_everywhere():
@@ -4189,9 +4261,9 @@ def account_delete_while_split():
     finally:
         eo.send('CONNECT c.test')
 
-    # once it's back, its client is logged out
+    # once it's back, its client is logged out: e.test hears of the deletion
+    # in the burst, and c.test sees the client still logged in to it.
     e.wait(' 901 ', t=20)
-    assert f'out of deleted account {act}' in c_log_since(pos)
     w = client('dw', C_PORT)
     assert not whois_account(w, e.nick)
 
@@ -4242,6 +4314,79 @@ def account_delete_asks_the_hook():
         assert f'{kept} was left in the directory: That one stays' in ls, ls
     finally:
         c_rehash(o.sock, original)
+
+@test
+def account_sync_register_and_certfp():
+    # registered on e.test, logged in to on c.test, and a certificate added
+    # on c.test shows up on e.test.
+    need_e()
+    e = client('sy', E_PORT, caps=['draft/account-registration'])
+    act = nick('sy')
+    e.send(f'REGISTER {act} * hunter2hunter2')
+    e.wait(' 900 ', t=8)
+    c = logged_in('sy', C_PORT, act)
+    fp = hashlib.sha256(act.encode()).hexdigest()
+    c.send(f'CERTFP ADD {fp}')
+    c.wait(fp)
+    o = oper('sy', E_PORT)
+    end = time.time() + 5
+    while time.time() < end:
+        ls = said(o, f'ACCOUNTS SHOW {act}', 'End of account')
+        if 'Certificates: 1' in ls:
+            break
+        time.sleep(0.5)
+    assert 'Certificates: 1' in ls, f'certificate not on e.test: {ls}'
+    assert find(ls, lambda l: l.startswith('Registered: ') and
+                l.endswith(' on e.test')), ls
+
+    # the password changed on c.test works on e.test
+    said(c, 'PRIVMSG NickServ :SET PASSWORD changed-on-c', 'changed')
+    time.sleep(0.5)
+    assert plain_ok(E_PORT, act, 'changed-on-c'), 'new password not on e.test'
+    assert not plain_ok(E_PORT, act, 'hunter2hunter2'), 'old password still works'
+
+@test
+def account_sync_delete_from_other_server():
+    need_e()
+    c, act = c_new_account('sd')
+    o = oper('sd', E_PORT)
+    ls = said(o, f'ACCOUNTS DELETE {act}', 'logged out')
+    assert f'Account {act} deleted; 1 client logged out' in ls, ls
+    c.wait(' 901 ')
+    time.sleep(0.5)
+    assert not plain_ok(C_PORT, act, 'hunter2hunter2'), 'still works on c.test'
+    _, _, ls = register(C_PORT, f'{act} * hunter2hunter2')
+    assert reg_reply(ls, 'BAD_ACCOUNT_NAME'), f'not held on c.test: {ls}'
+
+@test
+def account_sync_both_sides_of_a_split():
+    # each side registers the same name during a split. once they're back,
+    # the older registration wins on both, and whoever logged in to the
+    # other one is logged out.
+    need_e()
+    act = nick('ss')
+    eo = oper('ss', E_PORT)
+    eo.send('SQUIT c.test :split for a test')
+    end = time.time() + 10
+    while time.time() < end and linked(C_PORT, 'e.test', nick('lw')):
+        time.sleep(0.5)
+    assert not linked(C_PORT, 'e.test', nick('lw')), 'e.test did not split'
+    try:
+        c = client('ss', C_PORT, caps=['draft/account-registration'])
+        c.send(f'REGISTER {act} * older-password')
+        c.wait(' 900 ', t=8)
+        time.sleep(1.2)
+        e = client('ss', E_PORT, caps=['draft/account-registration'])
+        e.send(f'REGISTER {act} * newer-password')
+        e.wait(' 900 ', t=8)
+    finally:
+        eo.send('CONNECT c.test')
+    e.wait(' 901 ', t=20)
+    time.sleep(1)
+    assert plain_ok(E_PORT, act, 'older-password'), 'older one lost on e.test'
+    assert not plain_ok(E_PORT, act, 'newer-password'), 'newer one kept on e.test'
+    assert plain_ok(C_PORT, act, 'older-password'), 'older one lost on c.test'
+    assert whois_account(client('sw', E_PORT), c.nick), 'c.test client logged out'
 
 @test
 def reload_by_hup_signal():
@@ -4644,6 +4789,43 @@ def confset_writes_only_where_the_file_says():
     assert l and 'include blocks' in l, f'include written: {l}'
     assert a_conf() == before, 'file changed for an include block'
 
+# --- draft/ICON in RPL_ISUPPORT ---
+
+# the values of an ISUPPORT token that c sees in 005 after VERSION
+def isupport_values(c, token):
+    mark = len(c.log)
+    c.send('VERSION')
+    c.wait(' 005 ')
+    c.read(0.5)
+    return [t.split('=', 1)[1] if '=' in t else ''
+            for l in find(c.log[mark:], lambda l: ' 005 ' in l)
+            for t in strip_tags(l).split(' :')[0].split()[3:]
+            if t.split('=', 1)[0] == token]
+
+# b.test's [ server ] icon is set with CONFSET, which b.test doesn't save
+@test
+def icon_isupport():
+    o = oper('ic', B)
+    assert isupport_values(o, 'draft/ICON') == [], 'advertised without icon'
+    def set_icon(value):
+        o.send(f'CONFSET b.test server/icon :{value}')
+        assert wait_for(o, lambda l: 'Set [ server ] icon' in l), \
+            f'no reply to CONFSET {value}'
+    try:
+        url = 'https://example.org/icon.png?size={size}'
+        set_icon(f'"{url}"')
+        vals = isupport_values(o, 'draft/ICON')
+        assert vals == [url], f'draft/ICON is {vals}'
+
+        # not a URL: left out
+        set_icon('"not a url"')
+        vals = isupport_values(o, 'draft/ICON')
+        assert vals == [], f'bad icon advertised: {vals}'
+    finally:
+        o.send('CONFDEL b.test server/icon')
+        wait_for(o, lambda l: 'Set [ server ] icon' in l)
+    assert isupport_values(o, 'draft/ICON') == [], 'advertised after CONFDEL'
+
 # --- draft/message-redaction (the test servers' window is 4 seconds) ---
 
 RC = 'draft/message-redaction'
@@ -4770,6 +4952,60 @@ def redact_unknown_msgid_and_target():
     # without the capability, there's no such command
     x.send(f'REDACT {ch} {msgid}')
     assert wait_for(x, lambda l: ' 421 ' in l and 'REDACT' in l), 'no 421'
+
+# +l nan isn't a limit. it used to be set as NaN, and then no one could join.
+@test
+def limit_rejects_nan():
+    op = client('ln', caps=[])
+    ch = f'#ln{next(_n)}'
+    join(ch, op)
+    for bad in ('nan', 'NaN', '-5', 'x'):
+        op.send(f'MODE {ch} +l {bad}')
+    drain(op)
+    modes = chan_state(op, ch)[0]
+    assert modes and 'l' not in modes[0][1], f'limit set: {modes}'
+    u = client('lu', caps=[])
+    u.send(f'JOIN {ch}')
+    l = wait_for(u, lambda l: ' 366 ' in l or ' 471 ' in l)
+    assert l and ' 366 ' in l, f'could not join: {l}'
+
+    # a real limit still works
+    op.send(f'MODE {ch} +l 2')
+    op.wait(f' MODE {ch} +l 2')
+    v = client('lv', caps=[])
+    v.send(f'JOIN {ch}')
+    l = wait_for(v, lambda l: ' 366 ' in l or ' 471 ' in l)
+    assert l and ' 471 ' in l, f'joined a full channel: {l}'
+
+@test
+def ison_space_separated_trailing():
+    a = client('ia')
+    b = client('ib', B)
+    drain(a, b)
+    missing = nick('nobody')
+
+    # nicks as separate parameters, and space-separated in the trailing one
+    for line in (f'ISON {a.nick} {b.nick} {missing}',
+                 f'ISON :{a.nick} {b.nick} {missing}',
+                 f'ISON {a.nick} :{b.nick}  {missing}'):
+        a.send(line)
+        l = wait_for(a, lambda l: cmd_of(l) == '303')
+        assert l, f'no 303 for {line}'
+        assert sorted(params_of(l)[-1].split()) == sorted([a.nick, b.nick]), l
+
+# RFC 2812 3.6.8: each reply is <nick>['*']'='<'+'|'-'><user>@<host>,
+# with no nick! before the user@host
+@test
+def userhost_reply_format():
+    c, t = client('uh'), client('ut')
+    t.send('AWAY :gone')
+    t.wait(' 306 ')
+    c.send(f'WHOIS {t.nick}')
+    w = params_of(c.wait(' 311 '))
+    c.send(f'USERHOST {c.nick} {t.nick} nobody{next(_n)}')
+    l = c.wait(' 302 ')
+    got = params_of(l)[-1].split()
+    assert got == [f'{c.nick}=+{w[2]}@{w[3]}', f'{t.nick}=-{w[2]}@{w[3]}'], l
 
 print()
 fails = [r for r in results if not r[1]]

@@ -248,22 +248,43 @@ Mechanism       | Checked by
 of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
 each password, which the provider doesn't hand out.
 
-The agent is a virtual user, named by `saslserv` in `[ services ]`
-(`SaslServ` by default), with user mode `+S`. Clients on this server talk to it
-directly. Clients on other servers reach it the normal way: their servers send
-it SASL messages over JELP, or `ENCAP SASL` over TS6, exactly as they would to
-Atheme. Logins are applied and propagated like any other (`SU`/`LOGIN`, and the
-account in `UID`/`EUID`), and a remote client's server is told the account with
-`SVSLOGIN`/`SASLSET`. A charybdis or solanum server only accepts `SVSLOGIN` and
-`SU` from servers in its `service {}` block, so the juno server running Account
-must be listed there. juno has the same rule for TS6 links: another juno server
-linked to it over TS6 (rather than JELP) only accepts them if that link's
-`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on, or if
-the Account server's name is listed in its `[ services ] servers`.
+Load Account on **every** juno server. Each one keeps its own copy of the
+accounts (passwords, emails, certificates and deletions), and JELP keeps the
+copies in sync, the way it does for bans
+([`ACCT`, `ACCTIDK`, `ACCTINFO`, `ACCTDEL`](technical/proto/jelp.md#acct)).
+Every server then serves its own clients, and accounts keep working on both
+sides of a netsplit. When the two sides come back together, the newest change
+to an account wins, a deletion wins over a record that hasn't changed since,
+and if a name was registered on both sides, the older registration wins and
+anyone logged in to the other one is logged out. Like bans, this trusts the
+servers' clocks. A server without Account doesn't relay account data, so it
+shouldn't sit between two that have it.
 
-There should be only one SASL agent on a network: don't load Account on a
-network that also has services providing SASL. Checking credentials happens in
-a separate worker process, so a slow provider never holds up the server.
+Password hashes, emails and registration addresses are sent across links, so
+**account data only goes over links that use TLS**. Over a plaintext link
+nothing is sent or accepted, and opers get an `account_no_sync` notice. To
+allow it anyway, for example between two servers on the same host, put
+`unsafe_plaintext_accounts = on` in the `[ connect ]` block on both sides.
+
+The agent is a virtual user, named by `saslserv` in `[ services ]`
+(`SaslServ` by default), with user mode `+S`. Each server running Account has
+its own, and so does NickServ. Other juno servers never hear about them: on a
+server without Account they don't exist. TS6 servers do see them, and reach
+them with `ENCAP SASL` exactly as they would Atheme. Logins are applied and
+propagated like any other (`SU`/`LOGIN`, and the account in `UID`/`EUID`), and
+a TS6 client's server is told the account with `SVSLOGIN`. A charybdis or
+solanum server only accepts `SVSLOGIN` and `SU` from servers in its
+`service {}` block, so the juno server it's linked to must be listed there.
+juno has the same rule for TS6 links: another juno server linked to it over
+TS6 (rather than JELP) only accepts them if that link's `ircd` has
+[`is_services`](technical/proto/ts6.md#services-servers) on, or if the Account
+server's name is listed in its `[ services ] servers`.
+
+Don't load Account on a network that also has services providing SASL, and
+link a TS6 network to only one juno server running Account, or it sees more
+than one SaslServ. Checking credentials happens in a separate worker process,
+so a slow provider never holds up the server. Identity provider settings
+(`[ accounts ]`) belong in every server's configuration.
 
 ```
 CERTFP [LIST]
@@ -272,7 +293,7 @@ CERTFP DEL <fingerprint>
 ```
 Lists, adds or removes the TLS certificate fingerprints that log in to your
 account with `EXTERNAL`. Without a fingerprint, `ADD` adds the certificate
-you're connected with. You must be logged in. Fingerprints are kept on the
+you're connected with. You must be logged in. Fingerprints are synced to every
 server running Account.
 
 ### Registration
@@ -307,7 +328,8 @@ For an account that lives in LDAP, that adds a local IRC password alongside
 the directory one; both work.
 
 Registration only works over TLS unless `register_tls_only` is off, once per
-connection, and a limited number of times per IP address. With `register_url`
+connection, and a limited number of times per IP address, counted across the
+network (registrations are synced with the address they came from). With `register_url`
 set, each registration is first sent to a hook which can create the account
 in an outside directory, or refuse it; see
 [registration hook](config.md#registration-hook).
@@ -315,8 +337,8 @@ in an outside directory, or refuse it; see
 ### Administration
 
 Opers with the [`accounts`](oper_flags.md#accounts) flag can list, look up
-and delete accounts, with a command on the server running Account, or through
-NickServ from any server:
+and delete accounts on any server running Account, with a command or through
+NickServ:
 
 ```
 ACCOUNTS [LIST [mask]]          /msg NickServ LIST [mask]
