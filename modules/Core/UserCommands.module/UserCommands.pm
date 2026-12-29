@@ -1262,8 +1262,8 @@ sub who_query {
 sub topic {
     my ($user, $event, $channel, $new_topic) = @_;
 
-    # setting topic.
-    if (length $new_topic) {
+    # setting topic. an empty topic (TOPIC #channel :) clears it.
+    if (defined $new_topic) {
         my $can = (!$channel->is_mode('protect_topic')) ?
             1 : $channel->user_has_basic_status($user);
 
