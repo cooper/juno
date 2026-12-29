@@ -1069,12 +1069,15 @@ sub send_to_channels {
     );
 }
 
-# tags describing this user for messages from it (account-tag, bot-mode)
+# tags describing this user for messages from it (account-tag, bot-mode,
+# oper-tag)
 sub message_tags {
     my $user = shift;
     my %tags;
     $tags{account} = $user->{account}{name} if $user->{account};
     $tags{bot} = $message::TRUE if $user->is_mode('bot');
+    my $oper = message::oper_tag($user);
+    $tags{'draft/oper'} = $oper if defined $oper;
     return %tags;
 }
 

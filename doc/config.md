@@ -439,6 +439,8 @@ can't match them. See [oper flags](oper_flags.md) and
 
         client_tag_deny = [ '*', '-typing' ]        # client-only tags to block
 
+        oper_tag        = on                        # draft/oper tag on messages from opers
+
 `client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
 relayed, by name without the `+`. `'*'` blocks all of them, and a name with a
 `-` in front exempts it from `'*'`. The example above blocks every client-only
@@ -448,6 +450,24 @@ a local user whose tags are all blocked is dropped. The list is advertised to
 clients as `CLIENTTAGDENY` in `RPL_ISUPPORT` (without duplicates or entries
 that have no effect). Messages from other servers are filtered too, so use the
 same list on every server. By default nothing is blocked.
+
+`oper_tag` controls the `draft/oper` tag that clients with the
+`draft/oper-tag` capability see on messages from IRC operators (see
+[IRCv3](ircv3.md)):
+
+* `off`: no tag.
+* `on` (the default): the tag without a value, which says only that the sender
+  is an oper, as `WHOIS` already shows.
+* `'opers'`: the tag's value is the oper's account name, but only for clients
+  that are opers themselves. Everyone else gets the tag without a value.
+* `'all'`: the tag's value is the oper's account name, for everyone.
+
+An oper who isn't logged in to an account always gets the tag without a value.
+The value is the account rather than the oper block's name because every
+server knows a user's account, including for opers on other servers and on
+TS6 links, and it doesn't give away the name used with `OPER`. Each server
+adds the tag to what it sends its own clients, so set it the same way on every
+server.
 
 ## Channel options
 
