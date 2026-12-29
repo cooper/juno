@@ -501,6 +501,19 @@ configuration.
         saslserv_allow_reauthentication = on    # allow reauthentication?
         saslserv_max_failures = 3               # SASL failures before dropping
 
+        servers = [ 'services.example.net', '*.relay' ]
+                                    # TS6 servers that are services wherever
+                                    # they are on the network. * and ? work.
+
+Only services servers may send TS6 `SU` and `SVSLOGIN`, which log users in and
+out. A server linked straight to this one with an IRCd that has `is_services`
+on (`atheme`, `pylink`) is services already, and so is everything behind it.
+Services that sit behind another server (atheme behind charybdis, or behind
+another juno server) take on that server's IRCd, so list them here by name, on
+every juno server they send logins through. Masks should be narrow, since any
+server with a matching name is trusted with logins. Changes take effect on
+`REHASH`. See [services servers](technical/proto/ts6.md#services-servers).
+
 ## Accounts
 
 Used by the [Account](modules.md#account) module, which makes juno its own SASL
@@ -867,7 +880,8 @@ not supported by default.
         burst_topicwho  = on            # in TS6, include the 'setby' param in TB command
         
         is_services     = off           # links of this type are services, so they may
-                                        # send TS6 SU and SVSLOGIN (on for atheme, pylink)
+                                        # send TS6 SU and SVSLOGIN (on for atheme, pylink).
+                                        # services further away go in [ services ] servers
         
     [ ircd_umodes: fakeIRCd ]
     

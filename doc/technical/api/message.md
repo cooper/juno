@@ -71,7 +71,7 @@ Returns the data.
 ### $msg->reset_data
 
 If the `data` option is provided to the constructor, it is always used for the
-value of [`$msg->data`](#msg-data). This method overrules that, so that after
+value of [`$msg->data`](#msg-datatarget). This method overrules that, so that after
 providing `data` and making other changes you can force the message data to be
 reconstructed.
 
@@ -160,7 +160,7 @@ Given a [format string](#universal-matchers), parses raw parameters.
 
 This is used to verify parameter data types and to conveniently convert
 nicks to user objects, channel names to channel objects, etc.
-[Base::UserCommands](../../modules.md#base) and the server protocol APIs
+[Base::UserCommands](../../modules.md#core) and the server protocol APIs
 use these for the command registry `params` option.
 
 ```perl
@@ -180,7 +180,7 @@ specific protocol being used.
 
 * __-message__ - injects the message object
 * __-event__ - injects the [event](#msg-event)
-* __-data__ - injects the [data](#msg-data)
+* __-data__ - injects the [data](#msg-datatarget)
 * __-command__ - injects the [command](#msg-command)
 
 ### Client protocol matchers

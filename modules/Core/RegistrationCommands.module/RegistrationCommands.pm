@@ -44,6 +44,7 @@ sub init {
         [ AWAY      => \&rcmd_away,     undef,          ],
         [ QUIT      => \&rcmd_quit,     undef,          ],
         [ ERROR     => \&rcmd_error,    1,      1       ],
+        [ ISUPPORT  => \&rcmd_isupport, undef,          ],
     );
 
     return 1;
@@ -252,6 +253,23 @@ sub rcmd_away {
 
     # unsetting
     $conn->numeric('RPL_UNAWAY') if defined delete $conn->{away};
+}
+
+################
+### ISUPPORT ###
+################
+
+# ISUPPORT before registration is only accepted with draft/extended-isupport.
+# the tokens which depend on the connection class aren't sent until
+# registration, when the whole list is sent again.
+# https://ircv3.net/specs/extensions/extended-isupport
+sub rcmd_isupport {
+    my ($conn, $event) = @_;
+    if (!$conn->has_cap('draft/extended-isupport')) {
+        $conn->numeric(ERR_UNKNOWNCOMMAND => 'ISUPPORT');
+        return;
+    }
+    $conn->send_isupport;
 }
 
 ###########################
