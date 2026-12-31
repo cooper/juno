@@ -513,7 +513,8 @@ sub _route_for_tag {
 # a command which nothing here handled, but which another server said may be
 # broadcast, is passed on to the other servers as it is. commands which are
 # only sent with a for tag are dropped quietly, as they're expected here when
-# a neighbour bursts them without knowing this server doesn't handle them.
+# a directly linked server bursts them without knowing this server doesn't
+# handle them.
 sub _relay_unhandled {
     my ($server, $event, $msg) = @_;
     return if !$event->pending('ERR_UNKNOWNCOMMAND'); # it was handled

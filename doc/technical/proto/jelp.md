@@ -1298,8 +1298,8 @@ unless the receiver has a record of the account modified after `deleted`.
 ```
 
 In response to [`ACCT`](#acct), requests the records named. Sent to the
-server which sent the `ACCT`, with a [`for` tag](#the-for-tag) if it is not a
-neighbour.
+server which sent the `ACCT`, with a [`for` tag](#the-for-tag) if it is not
+directly linked.
 
 [Propagation](#propagation): _one-to-one_ (relay rule `ts`)
 
@@ -1345,7 +1345,7 @@ Propagates a global ban deletion.
 
 In response to [`BAN`](#ban) during burst, requests information for a ban the
 receiving server is not familiar with. Sent to the server which sent the
-`BAN`, with a [`for` tag](#the-for-tag) if it is not a neighbour.
+`BAN`, with a [`for` tag](#the-for-tag) if it is not directly linked.
 
 [Propagation](#propagation): _one-to-one_ (relay rule `t`)
 
