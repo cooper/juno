@@ -323,8 +323,12 @@ Other clients can message **NickServ**, a virtual user juno creates (named by
 /msg NickServ SET PASSWORD <password>
 ```
 `REGISTER` registers an account named for your nick and logs you in. The
-email address is required unless `register_email_req` is off.
-`SET PASSWORD` sets the local password of the account you're logged in to.
+email address is required unless `register_email_req` is off. A password can
+have spaces when no email is given; NickServ won't guess where a password with
+spaces ends and an email begins, so for both, use
+`REGISTER * <email> :<password>`.
+`SET PASSWORD` sets the local password of the account you're logged in to,
+taking the rest of the line as the password.
 For an account that lives in LDAP, that adds a local IRC password alongside
 the directory one; both work.
 

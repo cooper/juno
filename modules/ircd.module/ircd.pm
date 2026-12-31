@@ -822,6 +822,14 @@ sub listen_addr_port {
             # probably not needed when using a future
         );
 
+        # the minimum TLS version and the cipher list.
+        my ($ok, @tls_opts) = tls_opts();
+        if (!$ok) {
+            L("$tls_opts[0]! Cannot listen on $l_key");
+            return;
+        }
+        %sslopts = (%sslopts, @tls_opts);
+
     }
 
     # create a listener object.
@@ -871,6 +879,34 @@ sub listen_addr_port {
     });
 
     return 1;
+}
+
+# IO::Socket::SSL options for the [ ssl ] block's min_version and ciphers,
+# used by TLS listeners and outgoing TLS server links.
+#
+# returns (1, options...) or, if min_version isn't a version we know,
+# (undef, error). the caller then refuses to use TLS at all rather than fall
+# back to versions the configuration meant to refuse.
+#
+my %tls_versions_below = (
+    '1.2' => [ qw(SSLv2 SSLv3 TLSv1 TLSv1_1)         ],
+    '1.3' => [ qw(SSLv2 SSLv3 TLSv1 TLSv1_1 TLSv1_2) ]
+);
+sub tls_opts {
+    my $min = conf('ssl', 'min_version') // '1.2';
+    (my $ver = lc $min) =~ s/^(?:tlsv?)?1[._]([0-9])$/1.$1/;
+    my $below = $tls_versions_below{$ver}
+        or return (undef, "Unknown [ ssl ] min_version '$min'");
+
+    # SSLv23 means "any version", then each !version turns one off.
+    my @opts = (SSL_version => join ':', 'SSLv23', map "!$_", @$below);
+
+    # the cipher list applies to TLS 1.2. TLS 1.3 only has AEAD suites, and
+    # OpenSSL configures them separately.
+    my $ciphers = conf('ssl', 'ciphers');
+    push @opts, SSL_cipher_list => $ciphers if length $ciphers;
+
+    return (1, @opts);
 }
 
 # handle any uncaught exception in listening
