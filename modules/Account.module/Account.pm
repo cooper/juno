@@ -1449,7 +1449,7 @@ sub register_account {
         if !length $email && email_required();
     return $fail->(INVALID_EMAIL => $act_name,
         'That is not a valid email address')
-        if length $email && $email !~ m/^[^\s\@]+\@[^\s\@]+\.[^\s\@]+$/;
+        if length $email && !looks_like_email($email);
     return $fail->(WEAK_PASSWORD => $act_name,
         'Passwords must be at least '.min_password().' characters')
         if length $password < min_password();
@@ -1529,6 +1529,11 @@ sub register_account {
         $notice->($message) if length $message && $notice;
     });
     return 1;
+}
+
+sub looks_like_email {
+    my $email = shift // return;
+    return $email =~ m/^[^\s\@]+\@[^\s\@]+\.[^\s\@]+$/;
 }
 
 # a message from the hook, safe to send on one line.
@@ -1923,12 +1928,19 @@ sub create_nickserv {
 sub on_nickserv_privmsg {
     my ($ns, $event, $source, $message) = @_;
     return if !$source->isa('user') || $source->{fake};
+
+    # NickServ's own messages. anything from the hook goes through
+    # clean_message first, but these have formatting to keep.
     my $reply = sub {
-        $source->do_privmsgnotice(notice => $ns, clean_message(shift),
-            force => 1);
+        $source->do_privmsgnotice(notice => $ns, shift, force => 1);
     };
-    my ($cmd, @args) = split ' ', $message // '';
-    $cmd = uc($cmd // '');
+
+    # a password is the rest of the line, spaces and all, but not the
+    # whitespace around it, which is more likely a slip than meant.
+    my ($cmd, $rest) = split ' ', $message // '', 2;
+    $cmd  = uc($cmd // '');
+    $rest = '' if !defined $rest;
+    $rest =~ s/\s+$//;
 
     # only clients on this server; their connection is what registers.
     my $conn = $source->conn;
@@ -1936,24 +1948,35 @@ sub on_nickserv_privmsg {
         return $reply->("Use \2$cmd\2 on ".$me->name);
     }
 
-    # REGISTER <password> <email>, or [email] where it's optional
+    # REGISTER <password> <email>, or [email] where it's optional.
+    # with no email, the password can have spaces. with one, it can't: there
+    # would be no telling where the password ends, so that's refused rather
+    # than registered with a password the user didn't mean.
     my $usage = 'REGISTER <password> '.(email_required() ? '<email>' : '[email]');
     if ($cmd eq 'REGISTER') {
-        my ($password, $email) = @args;
+        my @words = split ' ', $rest;
         return $reply->("Usage: \2$usage\2")
-            if !length $password;
+            if !@words;
+        my ($password, $email) = ($rest);
+        if (@words > 1 && grep { looks_like_email($_) } @words) {
+            return $reply->("Usage: \2$usage\2. If your password has ".
+                "spaces, register with \2/QUOTE REGISTER * <email> ".
+                ":<password>\2 instead")
+                if @words != 2 || looks_like_email($words[0]);
+            ($password, $email) = @words;
+        }
         my $act = $source->{nick};
         return register_account($conn, $act, $email, $password, sub {
             my ($code, $act, $msg) = @_;
             $reply->($code eq 'SUCCESS' ?
                 "Account \2$act\2 registered. You are now logged in" :
-                "Can't register \2$act\2: $msg");
-        }, $reply);
+                "Can't register \2$act\2: ".clean_message($msg));
+        }, sub { $reply->(clean_message(shift)) });
     }
 
     # SET PASSWORD <password>
-    if ($cmd eq 'SET' && uc($args[0] // '') eq 'PASSWORD') {
-        my $password = $args[1];
+    my ($set, $password) = split ' ', $rest, 2;
+    if ($cmd eq 'SET' && uc($set // '') eq 'PASSWORD') {
         my $act = $source->{account} ? lc $source->{account}{name} : undef;
         return $reply->('You must be logged in to set a password')
             if !$act;
@@ -1992,7 +2015,7 @@ sub on_nickserv_privmsg {
     # LIST [mask], INFO <account> and DROP <account>, for opers
     my $is_admin = $source->is_mode('ircop') && $source->has_flag('accounts');
     if ($cmd eq 'LIST' || $cmd eq 'INFO' || $cmd eq 'DROP') {
-        my ($arg, $password) = @args;
+        my ($arg, $password) = split ' ', $rest, 2;
         my $say = replier($source, 1);
         my $act_name = $cmd eq 'LIST' ? undef : valid_account($arg);
         return $reply->('That is not a valid account name')
