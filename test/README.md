@@ -60,5 +60,10 @@ A case file looks like this:
 | d.test | nothing | built-in accounts with local passwords and a registration hook |
 | e.test | c.test | accounts synced between two servers |
 
+Every server also has connect blocks for relay1.test and relay2.test, fake JELP
+servers whose links allow account data over plaintext, for tests of relaying
+(`cases/jelp_relay.py`). The a.test–b.test link allows it too, since neither runs
+Account.
+
 Their configuration is written by `run.sh`. A new server option that a test needs is
 added there.

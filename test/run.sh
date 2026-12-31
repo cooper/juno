@@ -4,6 +4,8 @@
 # b.test, linked with JELP, and c.test, d.test and e.test for built-in accounts.
 # Some tests also link fake servers to the first: fake.test (JELP), fake6.test
 # (TS6) and services6.test (TS6, linked as atheme so it counts as services).
+# relay1.test and relay2.test (JELP) link to a.test and b.test, to check what
+# they relay between them.
 #
 # Needs perl with juno's dependencies (see README; local/ is used if present)
 # and python3.
@@ -161,6 +163,18 @@ setup() {
     receive_password = 'test'
     encryption       = 'none'
     ircd             = 'atheme'
+[ connect: relay1.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    unsafe_plaintext_accounts = on
+[ connect: relay2.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    unsafe_plaintext_accounts = on
 [ oper: admin ]
     class      = 'netadmin'
     host       = [ '*@*' ]
@@ -183,12 +197,18 @@ CONF
 }
 
 # a.test keeps its configuration file in sync with CONFSET; b.test doesn't.
-setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" '' "$A_LISTEN" Configuration::Set \
+#
+# neither runs Account, so they relay account data between relay1.test and
+# relay2.test, the fake servers some tests link to them; their link allows it
+# over plaintext.
+setup a 0 "$A_CLIENT" "$A_SERVER" b "$B_SERVER" \
+    'unsafe_plaintext_accounts = on' "$A_LISTEN" Configuration::Set \
 "[ confset ]
     write_file = on"
 sleep 2
 setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
-    auto_timer       = 3' '' Configuration::Set
+    auto_timer       = 3
+    unsafe_plaintext_accounts = on' '' Configuration::Set
 
 # c.test isn't linked to a.test or b.test. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
