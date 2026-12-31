@@ -416,8 +416,33 @@ can't match them. See [oper flags](oper_flags.md) and
 
     [ ssl ]
 
-        cert = 'etc/ssl/cert.pem'
-        key  = 'etc/ssl/key.pem'
+        cert        = 'etc/ssl/cert.pem'
+        key         = 'etc/ssl/key.pem'
+        min_version = 'TLSv1.2'                     # oldest TLS version accepted
+        ciphers     = 'ECDHE+AESGCM:ECDHE+CHACHA20' # optional: TLS 1.2 cipher list
+        required    = off                           # refuse plain-text clients
+        localhost_exempt = on                       # but not from 127.0.0.1 or ::1
+
+`min_version` is `TLSv1.2` (the default) or `TLSv1.3`. Anything older is
+refused, by TLS listeners and by outgoing server links with `ssl = on`. A value
+juno doesn't recognise is an error: TLS ports aren't opened and TLS links
+aren't attempted, rather than quietly accepting older versions.
+
+`ciphers` is an OpenSSL cipher string for TLS 1.2. Without it, the defaults of
+IO::Socket::SSL are used. TLS 1.3 has only AEAD cipher suites, which this
+setting doesn't change.
+
+Both apply to TLS ports when they're opened, so changing them needs a restart
+for ports that are already open.
+
+With `required` on, a client on a plain-text port can't register: it gets an
+`ERROR` telling it to reconnect with TLS, naming the `sslport`s of the listen
+blocks, and is disconnected. Plain ports can stay open, so clients that land
+on one find out where to go. Connections from the loopback address (bouncers
+and bots on the same machine) are still let in unless `localhost_exempt` is
+off. Server links aren't affected, since they share ports with clients; use
+`ssl = on` in their connect blocks. Both settings take effect for the next
+connection, without a restart.
 
 ## Administrative info
 
@@ -740,19 +765,6 @@ client protocol.
         port    = [6667..6669, 7000]                # unsecured listening ports
         sslport = [6697]                            # secure ports
 
-## Health endpoint
-
-Requires the [Health](modules.md#health) module. Without a port, it doesn't
-listen.
-
-    [ health ]
-
-        port    = 8081              # port for /health and /metrics
-        address = '127.0.0.1'       # where to listen; this is the default
-
-There's no password, so if `address` isn't a loopback address, make sure only
-your monitoring can reach it. A rehash picks up a new port or address.
-
 ## Server uplinks
 
 `[connect]` blocks are named by the server name.
@@ -795,6 +807,27 @@ your monitoring can reach it. A rehash picks up a new port or address.
         # Uncomment below if you wish to enable this feature.
 
             #auto_timer = 30
+
+        # UNSAFE. With Account loaded, accounts (including password hashes,
+        # emails and addresses) are only synced over links that use TLS.
+        # This sends and accepts them over this link in plain text anyway.
+        # Only for links that can't be snooped on, like two servers on the
+        # same host. It has to be on in the connect blocks on both sides.
+
+            #unsafe_plaintext_accounts = on
+
+## Health endpoint
+
+Requires the [Health](modules.md#health) module. Without a port, it doesn't
+listen.
+
+    [ health ]
+
+        port    = 8081              # port for /health and /metrics
+        address = '127.0.0.1'       # where to listen; this is the default
+
+There's no password, so if `address` isn't a loopback address, make sure only
+your monitoring can reach it. A rehash picks up a new port or address.
 
 ## IRC operators
 

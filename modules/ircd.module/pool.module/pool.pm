@@ -646,6 +646,13 @@ sub fire_command {
     my $cmd   = $pool->{outgoing_commands}{$proto}{$command};
     return unless $cmd;
 
+    # virtual users with fake_local, like each server's own services, exist
+    # only on this server as far as other juno servers are concerned. nothing
+    # about them goes over JELP. other protocols see them as services would be.
+    return if $proto eq 'jelp' && grep {
+        blessed $_ && $_->isa('user') && $_->{fake_local}
+    } @args;
+
     # send to one server.
     my @code  = ref_to_list($cmd->{code});
     my @lines = map { $_->($server, @args) } @code;
