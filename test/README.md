@@ -15,6 +15,7 @@ They need perl with juno's dependencies (`local/` is used if it's there) and pyt
     run.sh          starts the servers, then runs run.py
     run.py          finds every file in cases/ and runs it
     cases/          the tests, one file per subject
+    conf/           what one feature's tests need from the servers
     lib/harness.py  what every test uses: the client, the fake servers, @test
     lib/common.py   helpers that more than one case file uses
     lib/accounts.py the fixture for built-in accounts (fake LDAP, tokens, hook)
@@ -46,6 +47,8 @@ A case file looks like this:
 - A helper that one file needs stays in that file. Move it to `lib/common.py` only
   when a second file needs it. Don't add to `lib/harness.py` for one feature.
 - Tests for built-in accounts also start with `from lib.accounts import *`.
+- A module, option or port that the tests need from the servers goes in a file in
+  `conf/`, not in `run.sh` (see [below](#what-a-feature-needs-from-the-servers)).
 - A test that can't run here (no TLS, no c.test) raises `Skip('why')`.
 - A file that restarts or reloads a server sets `LAST = True`, so it runs after the
   others. Tests must not otherwise depend on the order of the files.
@@ -60,10 +63,40 @@ A case file looks like this:
 | d.test | nothing | built-in accounts with local passwords and a registration hook |
 | e.test | c.test | accounts synced between two servers |
 
-Every server also has connect blocks for relay1.test and relay2.test, fake JELP
-servers whose links allow account data over plaintext, for tests of relaying
-(`cases/jelp_relay.py`). The a.test–b.test link allows it too, since neither runs
-Account.
+`run.sh` writes their configuration.
 
-Their configuration is written by `run.sh`. A new server option that a test needs is
-added there.
+## What a feature needs from the servers
+
+A feature whose tests need something from the servers (a module loaded, an option
+set, a port of its own) says so in a file of its own, `conf/<feature>.sh`, next to
+its `cases/<feature>.py`. `run.sh` runs every file in `conf/` before it starts the
+servers. As with the case files, there is no list to add one to, so two features
+never change the same lines.
+
+    # conf/redact.sh
+    modules all Redact
+    conf all "[ redact ]
+        window = 4"
+
+    # a port of its own, and something only for TLS
+    ports A_EXAMPLE A_EXAMPLE_TLS
+    listen a "exampleport = [ $A_EXAMPLE ]"
+    if have_tls; then
+        listen a "examplesslport = [ $A_EXAMPLE_TLS ]"
+    fi
+    export JUNO_TEST_A_EXAMPLE="$A_EXAMPLE"
+
+| | |
+|---|---|
+| `ports NAME...` | free local ports, in shell variables with these names |
+| `modules SERVER NAME...` | load modules |
+| `listen SERVER OPTION` | an option for the server's `[ listen ]` block |
+| `link SERVER OPTION` | an option for its `[ connect ]` block to the server it's linked to |
+| `conf SERVER TEXT` | more configuration, at the end of its file |
+| `have_tls` | true if the servers have TLS ports |
+
+`SERVER` is `a` to `e`, or `all`. What a test needs to know, such as a port, is
+exported as `JUNO_TEST_...`, and the case file reads it with `os.environ.get`. Say
+what the file sets up in a comment at its top; this page doesn't list them.
+
+Change `run.sh` itself only for what every test depends on.
