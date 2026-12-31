@@ -123,26 +123,20 @@ where the command may or may not be propagated based on its interpretation.
 
 ## Relaying
 
-A server doesn't have to understand a command to pass it on. Each server says
-in [`FWD`](#fwd) which of the commands it handles may be relayed by servers
-that don't, and how:
+A server with no handler for a command relays it, unchanged, if any server has
+given it a rule in [`FWD`](#fwd):
 
-* `b` - _broadcast_. A server with no handler for it sends it on, unchanged,
-  to all of its other links.
-* `t` - only to the server named in a [`for` tag](#the-for-tag). Without one,
-  a server with no handler for it drops it quietly. This is for commands which
-  are an exchange between two servers, such as [`BAN`](#ban) and
-  [`ACCT`](#acct) during burst.
-* `s`, after either - _sensitive_ (account data). It is only relayed if both
-  the link it came in on and the one it goes out on use TLS, or have
-  `unsafe_plaintext_accounts` on in their connect blocks: the same rule the
-  Account module applies. Opers get a `server_relay_insecure` notice the
-  first time one is held back on a link.
+* `b` - sent to all other links.
+* `t` - sent toward the server named in the [`for` tag](#the-for-tag); dropped
+  without one.
+* `s` (after `b` or `t`) - relayed only if both links use TLS or have
+  `unsafe_plaintext_accounts` on. Otherwise it is dropped, and opers get a
+  `server_relay_insecure` notice, once per link.
 
-A command which no server has listed in `FWD` is still unknown, and is
-ignored with a warning as before. A server keeps the first rule it learns for
-each command, its own modules' rules coming first, and warns about any that
-differ.
+Commands with no rule are ignored as unknown. A server's own modules' rules
+take precedence; of rules learned from other servers, the first wins, and
+conflicts produce a warning. Learned rules never apply to commands the server
+handles itself.
 
 ### The for tag
 
@@ -150,37 +144,21 @@ differ.
 @for=<SID> :<source> <command> [<parameters> ...]
 ```
 
-This is the tag [`WHOIS`](#whois) and [`LINKS`](#links) already use to name
-the server a request is for. For commands which some server has listed in
-[`FWD`](#fwd), a message with a `for` tag naming another server is passed on
-toward that server, unchanged, and isn't handled by the servers in between,
-whether they understand the command or not. The source must be reached through
-the link the message came in on, as for any other message. Commands not listed
-in `FWD`, such as `WHOIS`, are routed by their own handlers as before.
+A command with a rule and a `for` tag naming another server is passed on toward
+that server and not handled by servers in between. The usual source direction
+check applies. Commands without a rule handle `for` themselves.
 
-A server only sends a `for` tag when every server between it and the target
-has sent [`FWD`](#fwd). Messages to a server's direct neighbours never have
-one, so servers which predate `FWD` never see it.
+A `for` tag is only sent if every server between the sender and the target has
+sent [`FWD`](#fwd).
 
 ### Burst exchanges across a gap
 
-[`BAN`](#ban) and [`ACCT`](#acct) start an exchange between two servers
-during burst: each lists what it has, and the other asks for what it's missing
-or has an older copy of. Normally the two are neighbours. When a server learns
-from [`FWD`](#fwd) of another which handles the command, but which is reached
-only through servers that have sent `FWD` and don't handle it, it starts the
-exchange with that server instead, with `for` tags. Both sides do this, so
-each learns what the other has.
-
-The requests ([`BANIDK`](#banidk), [`ACCTIDK`](#acctidk)) are sent back with
-`for` tags too. The answers ([`BANINFO`](#baninfo), [`ACCTINFO`](#acctinfo))
-and deletions are broadcast as usual, so they reach every server on the other
-side.
-
-A server which never sent `FWD` (an older version, or a TS6 link) can't be
-relayed through, and a server in between which handles the command is the one
-the exchange runs with. Like the rest of the burst, this happens when a link
-comes up.
+When a server learns that another server handles [`BAN`](#ban) or
+[`ACCT`](#acct), and the two are separated only by servers that have sent
+[`FWD`](#fwd) and don't handle it, it sends that server a `BAN` or `ACCT` with
+a `for` tag. Both servers do this. [`BANIDK`](#banidk) and
+[`ACCTIDK`](#acctidk) go back with a `for` tag; [`BANINFO`](#baninfo) and
+[`ACCTINFO`](#acctinfo) are broadcast as usual. This happens only at link time.
 
 ## Connection setup
 
@@ -1044,8 +1022,7 @@ Each server applies the changes and passes the message on.
 
 ### FWD
 
-The commands a server handles which servers that don't may relay, and how.
-See [relaying](#relaying).
+Relay rules for the commands a server handles. See [relaying](#relaying).
 
 [Propagation](#propagation): _broadcast_
 
@@ -1055,16 +1032,13 @@ See [relaying](#relaying).
 
 * __SID__ - the server the rules are for
 * __command__ - a command the server handles
-* __rule__ - `b` (broadcast) or `t` (only with a [`for` tag](#the-for-tag)),
-  followed by `s` if the command is sensitive
+* __rule__ - `b` or `t`, optionally followed by `s`
 
-Each server sends its own during its [burst](#burst), right after its
-[`ACM`](#acm), and that of each server it introduces, right after that
-server's [`ACM`](#acm); other servers pass it on when they receive it. Sending
-`FWD` at all, even with no commands, says the server relays: servers which
-never send it aren't relayed through.
+Sent during [burst](#burst) after each server's [`ACM`](#acm). Sending `FWD`,
+even with no commands, means the server relays; servers which don't send it
+aren't relayed through.
 
-For example, a juno server running Account and Ban sends:
+Example:
 ```
 :2 FWD ACCT:ts ACCTDEL:bs ACCTIDK:ts ACCTINFO:bs BAN:t BANDEL:b BANIDK:t BANINFO:b
 ```
@@ -1282,9 +1256,8 @@ Remote `WHOIS` query.
 These commands MAY be implemented by servers but are not required. They are not
 part of the core JELP protocol implementation. If any unknown command is
 received, servers MAY choose to produce a warning but SHOULD NOT terminate the
-uplink. A server which doesn't implement one still relays it, if another
-server has said how in [`FWD`](#fwd) (see [relaying](#relaying)). The relay
-rule each one is sent with is given below.
+uplink. Servers which don't implement them relay them according to the rules
+given below (see [relaying](#relaying)).
 
 ### ACCT
 
@@ -1300,13 +1273,9 @@ registered at a different time from its own copy (two registrations of the
 name made on either side of a split).
 
 Account messages are only sent and accepted over links using TLS, unless the
-connect block has `unsafe_plaintext_accounts` on. Servers relaying them apply
-the same rule.
+connect block has `unsafe_plaintext_accounts` on.
 
-Usually sent to a neighbour. With a [`for` tag](#the-for-tag), it is sent to
-a server further away, across servers without Account
-([burst exchanges across a gap](#burst-exchanges-across-a-gap)), and
-[`ACCTIDK`](#acctidk) is sent back the same way.
+May carry a [`for` tag](#burst-exchanges-across-a-gap).
 
 [Propagation](#propagation): _one-to-one_ (relay rule `ts`)
 
@@ -1328,10 +1297,9 @@ unless the receiver has a record of the account modified after `deleted`.
 :<SID> ACCTIDK <name> ...
 ```
 
-In response to [`ACCT`](#acct), requests the records named. It goes to the
-server which sent the `ACCT`, with a [`for` tag](#the-for-tag) if that server
-is further away. The records are sent in [`ACCTINFO`](#acctinfo) to the
-neighbour the request came through, which passes them on like any other.
+In response to [`ACCT`](#acct), requests the records named. Sent to the
+server which sent the `ACCT`, with a [`for` tag](#the-for-tag) if it is not a
+neighbour.
 
 [Propagation](#propagation): _one-to-one_ (relay rule `ts`)
 
@@ -1358,12 +1326,8 @@ has no deletion of the account at least as new as `modified`.
 ```
 
 During burst, lists all known global ban identifiers and the times at which
-they were last modified.
-
-Usually sent to a neighbour. With a [`for` tag](#the-for-tag), it is sent to
-a server further away, across servers without Ban
-([burst exchanges across a gap](#burst-exchanges-across-a-gap)), and
-[`BANIDK`](#banidk) is sent back the same way.
+they were last modified. May carry a
+[`for` tag](#burst-exchanges-across-a-gap).
 
 [Propagation](#propagation): _one-to-one_ (relay rule `t`)
 
@@ -1380,10 +1344,8 @@ Propagates a global ban deletion.
 ```
 
 In response to [`BAN`](#ban) during burst, requests information for a ban the
-receiving server is not familiar with. It goes to the server which sent the
-`BAN`, with a [`for` tag](#the-for-tag) if that server is further away. The
-bans are sent in [`BANINFO`](#baninfo) to the neighbour the request came
-through, which passes them on like any other.
+receiving server is not familiar with. Sent to the server which sent the
+`BAN`, with a [`for` tag](#the-for-tag) if it is not a neighbour.
 
 [Propagation](#propagation): _one-to-one_ (relay rule `t`)
 
