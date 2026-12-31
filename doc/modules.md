@@ -23,7 +23,7 @@ Module                                              | Provides
 [Channel::Fantasy](#channelfantasy)                 | Channel fantasy commands
 [Channel::Forward](#channelforward)                 | Channel forwarding (+f, +F, +Q)
 [Channel::Invite](#channelinvite)                   | Channel invitations (`INVITE`, +i, +I, +g)
-[Channel::JoinThrottle](#channeljoin)               | Channel join throttle (+j)
+[Channel::JoinThrottle](#channeljointhrottle)       | Channel join throttle (+j)
 [Channel::Key](#channelkey)                         | Channel keyword (+k)
 [Channel::Knock](#channelknock)                     | Channel knocking (`KNOCK`)
 [Channel::LargeList](#channellargelist)             | Channel list mode limit increase (+L)
@@ -50,6 +50,7 @@ Module                                              | Provides
 [Monitor](#monitor)                                 | Client availability notifications (`MONITOR`)
 [Reload](#reload)                                   | Reload the entire server code from IRC (`RELOAD`)
 [Setname](#setname)                                 | IRCv3 SETNAME extension (`SETNAME`)
+[Redact](#redact)                                   | IRCv3 message redaction, draft (`REDACT`)
 [DNSBL](#dnsbl)                                     | Built-in DNS blacklist checking
 [LOLCAT](#lolcat)                                   | SPEEK LIEK A LOLCATZ (`LOLCAT`)
 [Utf8Only](#utf8only)                               | Enforces UTF-8 encoding on the network
@@ -223,6 +224,12 @@ capability, and juno rejects other mechanisms with `RPL_SASLMECHS`. For
 `EXTERNAL`, clients connected with TLS can present a certificate; juno sends its
 SHA-256 fingerprint to services. See [IRCv3](ircv3.md#notes) for details.
 
+`PLAIN` is only offered to clients connected with TLS, unless
+`saslserv_plain_tls_only` is off: other clients don't see it in the `sasl`
+value, and are refused with `RPL_SASLMECHS` if they try it. Failed logins are
+limited per address across connections, with a backoff, and with the Account
+module, per account too. See [`[ services ]`](config.md#services-options).
+
 ## Account
 
 The **Account** module makes juno its own SASL agent, so the network needs no
@@ -237,25 +244,47 @@ Mechanism       | Checked by
 `OAUTHBEARER`   | [RFC 7628](https://www.rfc-editor.org/rfc/rfc7628). The bearer token is checked with the provider's token introspection endpoint ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)), so a client that already has a token from the provider logs in without a password.
 `EXTERNAL`      | the TLS client certificate's fingerprint, if the account has added it with `CERTFP`.
 
-`PLAIN` is always offered; the others only if they're configured. They become the value
+`PLAIN` is always offered (over TLS; see above); the others only if they're configured. They become the value
 of the `sasl` capability. `SCRAM-*` can't be offered: it needs a verifier for
 each password, which the provider doesn't hand out.
 
-The agent is a virtual user, named by `saslserv` in `[ services ]`
-(`SaslServ` by default), with user mode `+S`. Clients on this server talk to it
-directly. Clients on other servers reach it the normal way: their servers send
-it SASL messages over JELP, or `ENCAP SASL` over TS6, exactly as they would to
-Atheme. Logins are applied and propagated like any other (`SU`/`LOGIN`, and the
-account in `UID`/`EUID`), and a remote client's server is told the account with
-`SVSLOGIN`/`SASLSET`. A charybdis or solanum server only accepts `SVSLOGIN` and
-`SU` from servers in its `service {}` block, so the juno server running Account
-must be listed there. juno has the same rule for TS6 links: another juno server
-linked to it over TS6 (rather than JELP) only accepts them if that link's
-`ircd` has [`is_services`](technical/proto/ts6.md#services-servers) on.
+Load Account on **every** juno server. Each one keeps its own copy of the
+accounts (passwords, emails, certificates and deletions), and JELP keeps the
+copies in sync, the way it does for bans
+([`ACCT`, `ACCTIDK`, `ACCTINFO`, `ACCTDEL`](technical/proto/jelp.md#acct)).
+Every server then serves its own clients, and accounts keep working on both
+sides of a netsplit. When the two sides come back together, the newest change
+to an account wins, a deletion wins over a record that hasn't changed since,
+and if a name was registered on both sides, the older registration wins and
+anyone logged in to the other one is logged out. Like bans, this trusts the
+servers' clocks. A server without Account doesn't relay account data, so it
+shouldn't sit between two that have it.
 
-There should be only one SASL agent on a network: don't load Account on a
-network that also has services providing SASL. Checking credentials happens in
-a separate worker process, so a slow provider never holds up the server.
+Password hashes, emails and registration addresses are sent across links, so
+**account data only goes over links that use TLS**. Over a plaintext link
+nothing is sent or accepted, and opers get an `account_no_sync` notice. To
+allow it anyway, for example between two servers on the same host, put
+`unsafe_plaintext_accounts = on` in the `[ connect ]` block on both sides.
+
+The agent is a virtual user, named by `saslserv` in `[ services ]`
+(`SaslServ` by default), with user mode `+S`. Each server running Account has
+its own, and so does NickServ. Other juno servers never hear about them: on a
+server without Account they don't exist. TS6 servers do see them, and reach
+them with `ENCAP SASL` exactly as they would Atheme. Logins are applied and
+propagated like any other (`SU`/`LOGIN`, and the account in `UID`/`EUID`), and
+a TS6 client's server is told the account with `SVSLOGIN`. A charybdis or
+solanum server only accepts `SVSLOGIN` and `SU` from servers in its
+`service {}` block, so the juno server it's linked to must be listed there.
+juno has the same rule for TS6 links: another juno server linked to it over
+TS6 (rather than JELP) only accepts them if that link's `ircd` has
+[`is_services`](technical/proto/ts6.md#services-servers) on, or if the Account
+server's name is listed in its `[ services ] servers`.
+
+Don't load Account on a network that also has services providing SASL, and
+link a TS6 network to only one juno server running Account, or it sees more
+than one SaslServ. Checking credentials happens in a separate worker process,
+so a slow provider never holds up the server. Identity provider settings
+(`[ accounts ]`) belong in every server's configuration.
 
 ```
 CERTFP [LIST]
@@ -264,7 +293,7 @@ CERTFP DEL <fingerprint>
 ```
 Lists, adds or removes the TLS certificate fingerprints that log in to your
 account with `EXTERNAL`. Without a fingerprint, `ADD` adds the certificate
-you're connected with. You must be logged in. Fingerprints are kept on the
+you're connected with. You must be logged in. Fingerprints are synced to every
 server running Account.
 
 ### Registration
@@ -293,13 +322,18 @@ Other clients can message **NickServ**, a virtual user juno creates (named by
 /msg NickServ SET PASSWORD <password>
 ```
 `REGISTER` registers an account named for your nick and logs you in. The
-email address is required unless `register_email_req` is off.
-`SET PASSWORD` sets the local password of the account you're logged in to.
+email address is required unless `register_email_req` is off. A password can
+have spaces when no email is given; NickServ won't guess where a password with
+spaces ends and an email begins, so for both, use
+`REGISTER * <email> :<password>`.
+`SET PASSWORD` sets the local password of the account you're logged in to,
+taking the rest of the line as the password.
 For an account that lives in LDAP, that adds a local IRC password alongside
 the directory one; both work.
 
 Registration only works over TLS unless `register_tls_only` is off, once per
-connection, and a limited number of times per IP address. With `register_url`
+connection, and a limited number of times per IP address, counted across the
+network (registrations are synced with the address they came from). With `register_url`
 set, each registration is first sent to a hook which can create the account
 in an outside directory, or refuse it; see
 [registration hook](config.md#registration-hook).
@@ -307,8 +341,8 @@ in an outside directory, or refuse it; see
 ### Administration
 
 Opers with the [`accounts`](oper_flags.md#accounts) flag can list, look up
-and delete accounts, with a command on the server running Account, or through
-NickServ from any server:
+and delete accounts on any server running Account, with a command or through
+NickServ:
 
 ```
 ACCOUNTS [LIST [mask]]          /msg NickServ LIST [mask]
@@ -1168,6 +1202,53 @@ A client with the capability gets the SETNAME back as confirmation, or
 the user are told about the change.
 
 This extension follows the [IRCv3 setname specification](https://ircv3.net/specs/extensions/setname).
+
+## Redact
+
+**Redact** provides the IRCv3 message redaction extension, which lets users
+delete messages they've sent, and chanops delete messages in their channels.
+It is a draft, so the capability is `draft/message-redaction`.
+
+**`REDACT`** deletes a `PRIVMSG`, `NOTICE` or `TAGMSG`.
+```
+REDACT <target> <msgid> [:<reason>]
+```
+* __target__ - the channel or nickname the message was sent to.
+* __msgid__ - the `msgid` tag of the message.
+* __reason__ - _optional_, why it was deleted.
+
+Only clients with the capability can use `REDACT`; others get
+`ERR_UNKNOWNCOMMAND`. It is relayed, like the message was, to the channel's
+members or the user it was sent to, and back to the sender, but only to those
+with the capability. Clients without it see no change.
+
+juno keeps no message history, so each server remembers the `msgid`, sender,
+target and time of the messages that pass through it for a while, and only
+those can be redacted:
+
+* Users can redact their own messages within `window` seconds of sending them.
+  After that, they get `FAIL REDACT REDACT_WINDOW_EXPIRED`.
+* Chanops (halfop and up, like for `KICK`) can redact any message in their
+  channel that is still remembered.
+* Anything else is `FAIL REDACT REDACT_FORBIDDEN`. If the user couldn't have
+  seen the message (not in the channel, or not the private message's sender
+  or recipient), or it's too old or not sent to that target, it is
+  `FAIL REDACT UNKNOWN_MSGID` instead, so its existence isn't given away.
+* A target that doesn't exist is `FAIL REDACT INVALID_TARGET`.
+
+```
+[ redact ]
+
+    window = 300    # seconds users can redact their own messages; off = no limit
+    keep   = 3600   # seconds msgids are remembered for REDACT
+```
+
+The user's own server checks the redaction, then sends it to every server over
+JELP. TS6 can't carry it, so users on TS6 servers never see it, and servers
+without this module ignore it.
+
+This extension follows the
+[IRCv3 message-redaction specification](https://ircv3.net/specs/extensions/message-redaction).
 
 ## DNSBL
 

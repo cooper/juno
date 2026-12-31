@@ -55,7 +55,8 @@ see [propagation](#propagation).
 
 * __services server__ - server mentioned in a service{} block. There are no services
 servers on EFnet. In juno, a server linked with an IRCd definition that has
-`is_services` on; see [services servers](#services-servers).
+`is_services` on, or one named in `[ services ] servers`; see
+[services servers](#services-servers).
 
 * __service__ - client with umode +S. This implies that it is on a services server.
 
@@ -1264,11 +1265,22 @@ info about config-based IRCd support.
 
 ## Services servers
 
-juno has no `service{}` block. A TS6 server is a services server when the IRCd
-definition it is linked with (the `ircd` option of its `connect` block) has
-`is_services` on. The default configuration sets it for `atheme` and `pylink`.
-Servers introduced behind a link take on that link's IRCd, so servers behind
-services count as services, and servers behind an ordinary link do not.
+A TS6 server is a services server when the IRCd definition it is linked with
+(the `ircd` option of its `connect` block) has `is_services` on, or when its
+name matches one of the `servers` in the `[ services ]` block. The default
+configuration sets `is_services` for `atheme` and `pylink`. Servers introduced
+behind a link take on that link's IRCd, so servers behind services count as
+services, and servers behind an ordinary link do not.
+
+That means services that aren't linked straight to juno (atheme behind
+charybdis, or behind another juno server over TS6) have to be listed by name,
+like a charybdis `service{}` block. `*` and `?` work, so a PyLink relay's
+subservers can be covered with `'*.relay'`. The list is reread on `REHASH`.
+
+```
+[ services ]
+    servers = [ 'services.example.net', '*.relay' ]
+```
 
 To mark some other software as services, define an IRCd that extends the one it
 speaks and turns the option on:

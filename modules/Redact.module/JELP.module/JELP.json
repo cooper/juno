@@ -1,0 +1,10 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "description" : "JELP message redaction",
+   "name" : "Redact::JELP",
+   "package" : "M::Redact::JELP",
+   "version" : "1.0"
+}

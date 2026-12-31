@@ -46,6 +46,20 @@ Basic server info.
         id          = 0                             # server ID (must be unique and integral)
         casemapping = 'rfc1459'                     # 'rfc1459' or 'ascii'
                                                     # you MUST use rfc1459 if using TS6
+        icon        = 'https://example.org/icon.png'  # network icon URL (optional)
+
+`icon` is advertised in RPL_ISUPPORT as `draft/ICON` (the draft IRCv3
+[network icon](https://ircv3.net/specs/extensions/network-icon) token) so
+clients can show it next to the network name. It's left out of RPL_ISUPPORT
+when not set. It must be an `http` or `https` URL with no spaces; use `https`,
+since clients may refuse to fetch an icon over plain `http`. An `icon` that
+isn't one is not advertised, and the server logs a warning. The URL is passed
+through as written, so it may contain the `{size}` template, which clients
+replace with the size they want in pixels (e.g.
+`https://example.org/icon.png?size={size}`); the server hosting the image
+should also answer the literal `{size}` with a default size. The image should
+be square. juno doesn't serve it; host it wherever clients can reach it.
+
 ## Modes
 
 Mode definitions. These are omitted from the example configuration because,
@@ -189,6 +203,7 @@ modules, see [this document](modules.md).
 
         Monitor                     # IRCv3 client availability notifications
         #Setname                    # IRCv3 real name changes (SETNAME)
+        #Redact                     # IRCv3 message redaction (REDACT, draft)
         #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
         DNSBL                       # Built-in host blacklist checking
         #LOLCAT                     # SPEEK LIEK A LOLCATZ!
@@ -411,8 +426,33 @@ can't match them. See [oper flags](oper_flags.md) and
 
     [ ssl ]
 
-        cert = 'etc/ssl/cert.pem'
-        key  = 'etc/ssl/key.pem'
+        cert        = 'etc/ssl/cert.pem'
+        key         = 'etc/ssl/key.pem'
+        min_version = 'TLSv1.2'                     # oldest TLS version accepted
+        ciphers     = 'ECDHE+AESGCM:ECDHE+CHACHA20' # optional: TLS 1.2 cipher list
+        required    = off                           # refuse plain-text clients
+        localhost_exempt = on                       # but not from 127.0.0.1 or ::1
+
+`min_version` is `TLSv1.2` (the default) or `TLSv1.3`. Anything older is
+refused, by TLS listeners and by outgoing server links with `ssl = on`. A value
+juno doesn't recognise is an error: TLS ports aren't opened and TLS links
+aren't attempted, rather than quietly accepting older versions.
+
+`ciphers` is an OpenSSL cipher string for TLS 1.2. Without it, the defaults of
+IO::Socket::SSL are used. TLS 1.3 has only AEAD cipher suites, which this
+setting doesn't change.
+
+Both apply to TLS ports when they're opened, so changing them needs a restart
+for ports that are already open.
+
+With `required` on, a client on a plain-text port can't register: it gets an
+`ERROR` telling it to reconnect with TLS, naming the `sslport`s of the listen
+blocks, and is disconnected. Plain ports can stay open, so clients that land
+on one find out where to go. Connections from the loopback address (bouncers
+and bots on the same machine) are still let in unless `localhost_exempt` is
+off. Server links aren't affected, since they share ports with clients; use
+`ssl = on` in their connect blocks. Both settings take effect for the next
+connection, without a restart.
 
 ## Administrative info
 
@@ -450,6 +490,8 @@ can't match them. See [oper flags](oper_flags.md) and
 
         client_tag_deny = [ '*', '-typing' ]        # client-only tags to block
 
+        oper_tag        = on                        # draft/oper tag on messages from opers
+
 `client_tag_deny` lists [client-only message tags](ircv3.md) which aren't
 relayed, by name without the `+`. `'*'` blocks all of them, and a name with a
 `-` in front exempts it from `'*'`. The example above blocks every client-only
@@ -459,6 +501,24 @@ a local user whose tags are all blocked is dropped. The list is advertised to
 clients as `CLIENTTAGDENY` in `RPL_ISUPPORT` (without duplicates or entries
 that have no effect). Messages from other servers are filtered too, so use the
 same list on every server. By default nothing is blocked.
+
+`oper_tag` controls the `draft/oper` tag that clients with the
+`draft/oper-tag` capability see on messages from IRC operators (see
+[IRCv3](ircv3.md)):
+
+* `off`: no tag.
+* `on` (the default): the tag without a value, which says only that the sender
+  is an oper, as `WHOIS` already shows.
+* `'opers'`: the tag's value is the oper's account name, but only for clients
+  that are opers themselves. Everyone else gets the tag without a value.
+* `'all'`: the tag's value is the oper's account name, for everyone.
+
+An oper who isn't logged in to an account always gets the tag without a value.
+The value is the account rather than the oper block's name because every
+server knows a user's account, including for opers on other servers and on
+TS6 links, and it doesn't give away the name used with `OPER`. Each server
+adds the tag to what it sends its own clients, so set it the same way on every
+server.
 
 ## Channel options
 
@@ -512,11 +572,43 @@ configuration.
         saslserv_allow_reauthentication = on    # allow reauthentication?
         saslserv_max_failures = 3               # SASL failures before dropping
 
+        # PLAIN sends the password itself, so it's only offered to clients
+        # connected with TLS. Turn this off only if plaintext connections
+        # can't be overheard (say, they only come from a local bouncer).
+        saslserv_plain_tls_only = on
+
+        # Failures are also counted across connections, per address (IPv6 by
+        # /64) and, with the Account module, per account. Past either limit,
+        # a client has to wait saslserv_backoff seconds before trying again,
+        # and each failure after that doubles the wait, up to
+        # saslserv_backoff_max. An account that's waiting is refused without
+        # asking the identity provider, so guessing can't lock it out there.
+        # Failures are forgotten after saslserv_backoff_max seconds without
+        # one (past any wait). 0 turns a limit off.
+        saslserv_ip_failures      = 10
+        saslserv_account_failures = 5
+        saslserv_backoff          = 60
+        saslserv_backoff_max      = 3600
+
+        servers = [ 'services.example.net', '*.relay' ]
+                                    # TS6 servers that are services wherever
+                                    # they are on the network. * and ? work.
+
+Only services servers may send TS6 `SU` and `SVSLOGIN`, which log users in and
+out. A server linked straight to this one with an IRCd that has `is_services`
+on (`atheme`, `pylink`) is services already, and so is everything behind it.
+Services that sit behind another server (atheme behind charybdis, or behind
+another juno server) take on that server's IRCd, so list them here by name, on
+every juno server they send logins through. Masks should be narrow, since any
+server with a matching name is trusted with logins. Changes take effect on
+`REHASH`. See [services servers](technical/proto/ts6.md#services-servers).
+
 ## Accounts
 
 Used by the [Account](modules.md#account) module, which makes juno its own SASL
 agent. Accounts can have a local password stored by juno, live in an identity
-provider, or both. `PLAIN` is always offered; the other mechanisms only if what
+provider, or both. `PLAIN` is always offered (over TLS, unless
+`saslserv_plain_tls_only` is off); the other mechanisms only if what
 they need is configured.
 
     [ accounts ]
@@ -726,6 +818,14 @@ client protocol.
 
             #auto_timer = 30
 
+        # UNSAFE. With Account loaded, accounts (including password hashes,
+        # emails and addresses) are only synced over links that use TLS.
+        # This sends and accepts them over this link in plain text anyway.
+        # Only for links that can't be snooped on, like two servers on the
+        # same host. It has to be on in the connect blocks on both sides.
+
+            #unsafe_plaintext_accounts = on
+
 ## IRC operators
 
 `[oper]` blocks are named by the oper name used with the `OPER` command.
@@ -878,7 +978,8 @@ not supported by default.
         burst_topicwho  = on            # in TS6, include the 'setby' param in TB command
         
         is_services     = off           # links of this type are services, so they may
-                                        # send TS6 SU and SVSLOGIN (on for atheme, pylink)
+                                        # send TS6 SU and SVSLOGIN (on for atheme, pylink).
+                                        # services further away go in [ services ] servers
         
     [ ircd_umodes: fakeIRCd ]
     
