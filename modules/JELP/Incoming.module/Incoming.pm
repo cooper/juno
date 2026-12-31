@@ -223,6 +223,11 @@ my %scommands = (
                   # :source MLOCK  channel  ch_time  modes...
         params => '-source         channel  ts       ...(opt)',
         code   => \&mlock
+    },
+    FWD => {
+                  # :sid FWD       command:rule ...
+        params => '-source(server) ...(opt)',
+        code   => \&fwd
     }
 );
 
@@ -1260,6 +1265,19 @@ sub mlock {
     # === Forward ===
     # ($source, $channel, $modes)
     $msg->broadcast(mlock => $source, $channel, $mode_str);
+}
+
+# the commands a server handles which may be relayed, and how
+sub fwd {
+    my ($server, $msg, $serv, @items) = @_;
+    my $first = !$serv->{fwd};
+    M::JELP::Base::learn_fwd($serv, @items);
+
+    # === Forward ===
+    $msg->broadcast(fwd => $serv);
+
+    # sync with it across servers which can't, if it's far away
+    M::JELP::Base::start_far_bursts($serv) if $first;
 }
 
 $mod

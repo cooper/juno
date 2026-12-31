@@ -637,6 +637,15 @@ sub delete_outgoing_handler {
 
 # fire an outgoing server command for a single server.
 sub fire_command {
+    my ($pool, $server, @rest) = @_;
+    my $lines = $pool->outgoing_lines($server, @rest) or return;
+    $server->send(@$lines);
+    return 1;
+}
+
+# the lines an outgoing server command would send to a single server, without
+# sending them, as an array reference. nothing if it can't be sent there.
+sub outgoing_lines {
     my ($pool, $server, $command, @args) = (shift, shift, lc shift, @_);
     return if $server->{fake};
     return if $server == $me;
@@ -653,12 +662,8 @@ sub fire_command {
         blessed $_ && $_->isa('user') && $_->{fake_local}
     } @args;
 
-    # send to one server.
-    my @code  = ref_to_list($cmd->{code});
-    my @lines = map { $_->($server, @args) } @code;
-    $server->send(@lines);
-
-    return 1;
+    my @code = ref_to_list($cmd->{code});
+    return [ map { $_->($server, @args) } @code ];
 }
 
 ########################

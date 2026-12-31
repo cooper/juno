@@ -40,25 +40,39 @@ our %jelp_outgoing_commands = (
     bandel  => \&out_bandel
 );
 
+# relay says how a server without Ban passes these on (see FWD in jelp.md):
+# the burst exchange goes to one server, the rest to every server.
 our %jelp_incoming_commands = (
     BAN => {
-        params  => '...',
-        code    => \&in_ban
+                   # :sid BAN         id,modified ...
+        params  => '-source(server) ...',
+        code    => \&in_ban,
+        relay   => 'target'
     },
     BANINFO => {
                    # @from_user=uid       :sid BANINFO    id  type match :reason
         params   => '@from_user=user(opt) -source(server) *   *    *     :(opt)',
-        code     => \&in_baninfo
+        code     => \&in_baninfo,
+        relay    => 'broadcast'
     },
     BANIDK => {
-        params  => '...',
-        code    => \&in_banidk
+                   # :sid BANIDK      id ...
+        params  => '-source(server) ...',
+        code    => \&in_banidk,
+        relay   => 'target'
     },
     BANDEL => {    # @from_user=uid      :sid BANDEL     id1 id2...
         params  => '@from_user=user(opt) -source(server) ...',
-        code    => \&in_bandel
+        code    => \&in_bandel,
+        relay   => 'broadcast'
     }
 );
+
+# the burst exchange can run with a server reached only through servers
+# without Ban, as long as they relay.
+our %jelp_far_bursts = (BAN => \&burst_bans);
+
+*send_to = *M::JELP::Base::send_to;
 
 sub init {
 
@@ -72,6 +86,7 @@ sub init {
     return 1;
 }
 
+# with a server linked here, or one further away (%jelp_far_bursts)
 sub burst_bans {
     my ($server, $fire, $time) = @_;
 
@@ -79,7 +94,7 @@ sub burst_bans {
     return 1 if $server->{bans_negotiated}++;
     my @bans = M::Ban::all_bans() or return 1;
 
-    $server->forward(ban => @bans);
+    send_to($server, ban => @bans);
 }
 
 # Outgoing
@@ -152,7 +167,7 @@ sub out_bandel {
 
 # BAN: burst bans
 sub in_ban {
-    my ($server, $msg, @items) = @_;
+    my ($server, $msg, $source_serv, @items) = @_;
     my @idk;
     foreach my $item (@items) {
 
@@ -168,7 +183,9 @@ sub in_ban {
 
         push @idk, $id;
     }
-    $server->forward(banidk => @idk) if @idk;
+
+    # the server which sent it may be further away.
+    send_to($source_serv, banidk => @idk) if @idk;
 }
 
 # BANINFO: share ban data
@@ -210,9 +227,11 @@ sub in_baninfo {
 
 # BANIDK: request ban data
 sub in_banidk {
-    my ($server, $msg, @ids) = @_;
+    my ($server, $msg, $source_serv, @ids) = @_;
 
-    # send out ban info for each requested ID
+    # send out ban info for each requested ID. it goes to the server this came
+    # through, which passes it on like any other BANINFO, so it reaches the
+    # server which asked even if it's further away.
     foreach my $id (@ids) {
         my $ban = M::Ban::ban_by_id($id) or next;
         $server->forward(baninfo => $ban);
