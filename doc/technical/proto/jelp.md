@@ -631,7 +631,7 @@ During [registration](#connection-setup), introduces the server.
 SERVER <SID> <name> <proto version> <version> <TS> :<description>
 ```
 
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
@@ -655,7 +655,7 @@ Introduces a server.
 ```
 
 * __source SID__ - parent server
-* __SID__ - [server ID](#entity-ids)
+* __SID__ - [server ID](#entity-identifiers)
 * __name__ - server name
 * __proto version__ - JELP protocol version (checked for compatibility)
 * __version__ - IRCd or package version (not checked)
@@ -1191,6 +1191,66 @@ part of the core JELP protocol implementation. If any unknown command is
 received, servers MAY choose to produce a warning but SHOULD NOT terminate the
 uplink.
 
+### ACCT
+
+```
+:<SID> ACCT <name>,<modified>,<added> ...
+```
+
+Sent by the Account module during burst: every account record the server
+has, with the times it was last modified and registered. Long lists are split
+over several lines. The receiver answers with [`ACCTIDK`](#acctidk) for the
+records it doesn't have, those modified since its own copy, and those
+registered at a different time from its own copy (two registrations of the
+name made on either side of a split).
+
+Account messages are only sent and accepted over links using TLS, unless the
+connect block has `unsafe_plaintext_accounts` on.
+
+[Propagation](#propagation): _none_
+
+### ACCTDEL
+
+```
+@by=<who> :<SID> ACCTDEL <name> <deleted>
+```
+
+An account was deleted at time `deleted`, by `who` (free text). Sent when it
+happens, and during burst for every deletion the server remembers. It is taken
+unless the receiver has a record of the account modified after `deleted`.
+
+[Propagation](#propagation): _broadcast_
+
+### ACCTIDK
+
+```
+:<SID> ACCTIDK <name> ...
+```
+
+In response to [`ACCT`](#acct), requests the records named.
+
+[Propagation](#propagation): _none_
+
+### ACCTINFO
+
+```
+@hash=...;email=...;added=...;changed=...;ip=...;modified=...;origin=...;by=...;setup=...;setup_expires=...;certfps=<fp>:<added>,... :<SID> ACCTINFO <name>
+```
+
+`by`, `setup` and `setup_expires` are only on a record an oper registered with
+`FREGISTER`: who registered it, and the SHA-256 hash of its unused setup code
+with the time that code stops working.
+
+A whole account record, sent whenever anything about the account changes and
+in response to [`ACCTIDK`](#acctidk). Tags that would be empty are left out;
+`added` and `modified` are required. `origin` is the name of the server it was
+registered on. The receiver replaces its copy if the record is the same
+registration (same `added` and `origin`) and newer, or if it is a different
+registration that is older (ties go to the lower `origin`), and only if it
+has no deletion of the account at least as new as `modified`.
+
+[Propagation](#propagation): _broadcast_
+
 ### BAN
 
 During burst, lists all known global ban identifiers and the times at which
@@ -1223,6 +1283,26 @@ Used upon adding a new ban and during burst in response to [`BANIDK`](#banidk).
 ### MODEREQ
 
 Used for [MODESYNC](https://github.com/cooper/juno/issues/63).
+
+### REDACT
+
+Propagates an IRCv3
+[message redaction](https://ircv3.net/specs/extensions/message-redaction).
+
+[Propagation](#propagation): _broadcast_
+
+```
+:<UID> REDACT <target> <msgid> [:<reason>]
+```
+
+* __UID__ - the user deleting the message.
+* __target__ - the channel name or UID the message was sent to.
+* __msgid__ - the `msgid` of the message.
+* __reason__ - _optional_, the reason given.
+
+The source's server has already checked that the user may delete the message,
+so the others deliver it to their local users with the
+`draft/message-redaction` capability without checking again.
 
 ### SASLDATA
 ### SASLDONE

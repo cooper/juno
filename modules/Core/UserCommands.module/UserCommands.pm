@@ -69,6 +69,10 @@ our %user_commands = (
         desc   => 'view server version information',
         params => 'server_mask(semiopt)'
     },
+    ISUPPORT => {
+        code   => \&isupport,
+        desc   => 'view the features supported by the server'
+    },
     LINKS => {
         code   => \&links,
         desc   => 'display server links',
@@ -204,6 +208,7 @@ sub init {
     # capabilities that idk where else to put! :^)
     $mod->register_capability('message-tags');
     $mod->register_capability('away-notify');
+    $mod->register_capability('draft/pre-away');
     $mod->register_capability('chghost');
     $mod->register_capability('account-notify');
     $mod->register_capability('extended-join');
@@ -215,6 +220,8 @@ sub init {
     $mod->register_capability('standard-replies');
     $mod->register_capability('server-time');
     $mod->register_capability('labeled-response');
+    $mod->register_capability('draft/oper-tag');
+    $mod->register_capability('draft/extended-isupport');
 
     return 1;
 }
@@ -540,7 +547,7 @@ sub add_join_callbacks {
 
 # join a channel
 sub _join {
-    my ($user, $event, $given, $channel_key) = @_;
+    my ($user, $event, $given, $keys) = @_;
 
     # JOIN 0 = part all channels.
     if ($given eq '0') {
@@ -548,8 +555,13 @@ sub _join {
         return 1;
     }
 
+    # keys are comma-separated too, matched to the channels in order:
+    # JOIN #a,#b,#c keyA,keyB
+    my @keys = split /,/, $keys // '';
+
     # comma-separated list.
     foreach my $ch_name (split /,/, $given) {
+        my $channel_key = shift @keys;
 
         # make sure it's a valid name.
         if (!utils::validchan($ch_name)) {
@@ -869,8 +881,9 @@ sub ison {
     my ($user, $event, @args) = @_;
     my @found;
 
-    # for each nick, lookup and add if exists.
-    foreach my $nick (@args) {
+    # for each nick, lookup and add if exists. the nicks can be separate
+    # parameters or space-separated in one (ISON :nick1 nick2).
+    foreach my $nick (map { split ' ' } @args) {
         my $user = $pool->lookup_user_nick(col($nick));
         push @found, $user->{nick} if $user;
     }
@@ -1249,8 +1262,8 @@ sub who_query {
 sub topic {
     my ($user, $event, $channel, $new_topic) = @_;
 
-    # setting topic.
-    if (length $new_topic) {
+    # setting topic. an empty topic (TOPIC #channel :) clears it.
+    if (defined $new_topic) {
         my $can = (!$channel->is_mode('protect_topic')) ?
             1 : $channel->user_has_basic_status($user);
 
@@ -1439,7 +1452,7 @@ sub kick {
 
     # target user is not in channel.
     if (!$channel->has_user($t_user)) {
-        $user->numeric(ERR_USERNOTINCHANNEL => $channel->name, $t_user->{nick});
+        $user->numeric(ERR_USERNOTINCHANNEL => $t_user->{nick}, $channel->name);
         return;
     }
 
@@ -1543,7 +1556,15 @@ sub version {
         $::VERSION,                 # version at start
         $ircd::VERSION              # current version
     );
-    $user->numeric('RPL_ISUPPORT') if $user->is_local;
+    $user->send_isupport if $user->is_local;
+}
+
+# view RPL_ISUPPORT. before registration, this is handled by
+# Core::RegistrationCommands.
+# https://ircv3.net/specs/extensions/extended-isupport
+sub isupport {
+    my $user = shift;
+    $user->send_isupport;
 }
 
 # disconnect an uplink
@@ -1724,7 +1745,7 @@ sub userhost {
         next unless $usr;
         my $oper = $usr->is_mode('ircop') ? '*' : '';
         my $away = exists $usr->{away}    ? '-' : '+';
-        push @strs, $usr->{nick}."$oper=$away".$usr->full;
+        push @strs, "$$usr{nick}$oper=$away$$usr{ident}\@$$usr{cloak}";
     }
 
     $user->numeric(RPL_USERHOST => join ' ', @strs);

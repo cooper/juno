@@ -112,7 +112,7 @@ sub on_user_cant_join {
     # Check if the forward channel is marked as no forward
     if ($f_chan->is_mode('no_forward')) {
         # if we just created this channel, dispose of it.
-        $channel->destroy_maybe;
+        $f_chan->destroy_maybe if $new;
         return;
     }
 
@@ -120,7 +120,7 @@ sub on_user_cant_join {
     my $can_fire = $user->fire(can_join => $f_chan);
     if ($can_fire->stopper) {
         # if we just created this channel, dispose of it.
-        $channel->destroy_maybe;
+        $f_chan->destroy_maybe if $new;
         return;
     }
 

@@ -1,12 +1,17 @@
 #!/bin/sh
-# Runs the integration tests in test/ircv3.py against two juno servers linked
-# with JELP, listening on free local ports in a temporary directory. Some tests
-# also link fake servers to the first: fake.test (JELP) and fake6.test (TS6).
+# Runs the integration tests in test/cases/ (see test/README.md) against juno
+# servers listening on free local ports in a temporary directory: a.test and
+# b.test, linked with JELP, and c.test, d.test and e.test for built-in accounts.
+# Some tests also link fake servers to the first: fake.test (JELP), fake6.test
+# (TS6) and services6.test (TS6, linked as atheme so it counts as services).
 #
 # Needs perl with juno's dependencies (see README; local/ is used if present)
 # and python3.
 #
-# usage: test/run.sh [test name ...]
+# usage: test/run.sh [file or test name ...]
+#   test/run.sh                 every test
+#   test/run.sh cap monitor     the tests in cases/cap.py and cases/monitor.py
+#   test/run.sh cap_req_case_sensitive    one test
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -31,16 +36,16 @@ trap finish EXIT
 trap 'exit 1' INT TERM
 
 # free ports: a client and a server port for each server, a TS6 port and a
-# TLS client port; then c.test's client, server and TS6 ports, and the fake
-# LDAP server and token endpoint that its accounts are checked against; then
-# d.test's client, server and TLS ports and its fake registration hook; then
-# e.test's client and server ports
+# TLS client port; then c.test's client, server, TS6 and TLS ports, and the
+# fake LDAP server and token endpoint that its accounts are checked against;
+# then d.test's client, server and TLS ports and its fake registration hook;
+# then e.test's client and server ports
 read -r A_CLIENT A_SERVER B_CLIENT B_SERVER A_TS6 A_SSL \
-    C_CLIENT C_SERVER C_TS6 LDAP_PORT OAUTH_PORT \
+    C_CLIENT C_SERVER C_TS6 C_SSL LDAP_PORT OAUTH_PORT \
     D_CLIENT D_SERVER D_SSL HOOK_PORT E_CLIENT E_SERVER <<EOF
 $(python3 -c '
 import socket
-socks = [socket.socket() for _ in range(17)]
+socks = [socket.socket() for _ in range(18)]
 for s in socks: s.bind(("127.0.0.1", 0))
 print(*(s.getsockname()[1] for s in socks))
 ')
@@ -49,6 +54,7 @@ EOF
 # the TLS port needs IO::Async::SSL and certificates: one for the server, and
 # a client certificate for SASL EXTERNAL. without them, those tests are skipped.
 A_LISTEN="ts6port = [ $A_TS6 ]"
+C_LISTEN="ts6port = [ $C_TS6 ]"
 D_LISTEN=
 if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     mkdir -p "$WORK/ssl"
@@ -58,9 +64,11 @@ if perl -MIO::Async::SSL -e1 2>/dev/null && command -v openssl >/dev/null; then
     done
     A_LISTEN="$A_LISTEN
     sslport = [ $A_SSL ]"
+    C_LISTEN="$C_LISTEN
+    sslport = [ $C_SSL ]"
     D_LISTEN="sslport = [ $D_SSL ]"
     export JUNO_TEST_A_SSL="$A_SSL" JUNO_TEST_SSL_DIR="$WORK/ssl"
-    export JUNO_TEST_D_SSL="$D_SSL"
+    export JUNO_TEST_C_SSL="$C_SSL" JUNO_TEST_D_SSL="$D_SSL"
 fi
 
 # setup NAME SID CLIENT_PORT SERVER_PORT PEER PEER_PORT EXTRA_CONNECT_OPTION
@@ -107,6 +115,7 @@ setup() {
     Ban::Resv
     Monitor
     Setname
+    Redact
     Utf8Only
     Modules
     Cloak
@@ -121,6 +130,10 @@ setup() {
 [ services ]
     nickserv = 'NickServ'
     saslserv = 'SaslServ'
+    saslserv_plain_tls_only = off       # most tests speak plaintext,
+    saslserv_ip_failures    = 1000      # and all of them from 127.0.0.1
+[ redact ]
+    window = 4
 [ listen: 127.0.0.1 ]
     port = [ $3, $4 ]
     $8
@@ -142,6 +155,12 @@ setup() {
     receive_password = 'test'
     encryption       = 'none'
     ircd             = 'charybdis'
+[ connect: services6.test ]
+    address          = [ '127.0.0.1' ]
+    send_password    = 'test'
+    receive_password = 'test'
+    encryption       = 'none'
+    ircd             = 'atheme'
 [ oper: admin ]
     class      = 'netadmin'
     host       = [ '*@*' ]
@@ -174,10 +193,9 @@ setup b 1 "$B_CLIENT" "$B_SERVER" a "$A_SERVER" 'autoconnect
 # c.test isn't linked to a.test or b.test. it is its own SASL agent (Account),
 # checking accounts against fake identity provider endpoints run by the tests.
 # it also keeps permanent channels, which a test restarts it to check.
-# e.test, below, links to it.
-setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "ts6port = [ $C_TS6 ]" 'Account
-    Channel::Permanent' \
-"[ accounts ]
+# e.test, below, links to it and runs Account too; their accounts are synced.
+# the link is plaintext, so it needs unsafe_plaintext_accounts.
+ACCOUNTS_CONF="[ accounts ]
     ldap_url             = 'ldap://127.0.0.1:$LDAP_PORT'
     ldap_bind_dn         = 'uid=%s,ou=people,dc=example,dc=test'
     oauth_introspect_url = 'http://127.0.0.1:$OAUTH_PORT/oauth2/token/introspect'
@@ -190,7 +208,11 @@ setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "ts6port = [ $C_TS6 ]" 'Accou
     register_email_req   = off
     register_tls_only    = off
     register_per_ip      = 1000
-    register_reserved    = [ 'reserved', 'staff-*' ]
+    register_reserved    = [ 'reserved', 'staff-*' ]"
+setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" \
+    'unsafe_plaintext_accounts = on' "$C_LISTEN" 'Account
+    Channel::Permanent' \
+"$ACCOUNTS_CONF
 [ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]
@@ -203,7 +225,8 @@ setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" '' "ts6port = [ $C_TS6 ]" 'Accou
     flags   = [ 'all' ]"
 
 # d.test isn't linked either. its Account has no identity provider at all,
-# only local passwords, and registrations go through a fake hook.
+# only local passwords, and registrations go through a fake hook. its TLS port
+# accepts only TLS 1.3, while a.test's has the default minimum (1.2).
 setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
 "[ accounts ]
     register         = on
@@ -211,13 +234,18 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
     register_url    = 'http://127.0.0.1:$HOOK_PORT/register'
     register_secret  = 'hook-secret'
     register_timeout = 2
-    register_per_ip  = 2"
+    register_per_ip  = 2
+[ ssl ]
+    min_version = 'TLSv1.3'"
 
-# e.test is an ordinary server linked to c.test, so c.test's accounts are used
-# from another server too. like c.test, it opers carol by account.
+# e.test is linked to c.test and also runs Account, with the same identity
+# provider. accounts registered on either are synced to the other, and each
+# serves its own clients. like c.test, it opers carol by account.
 setup e 4 "$E_CLIENT" "$E_SERVER" c "$C_SERVER" 'autoconnect
-    auto_timer       = 3' '' '' \
-"[ oper: byaccount ]
+    auto_timer       = 3
+    unsafe_plaintext_accounts = on' '' Account \
+"$ACCOUNTS_CONF
+[ oper: byaccount ]
     class   = 'netadmin'
     host    = [ '*@*' ]
     account = [ 'carol' ]
@@ -229,5 +257,5 @@ export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
 export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"
 export JUNO_TEST_LOG="$WORK/a/var/log/ircd.log"
-python3 "$ROOT/test/ircv3.py" --wait-link
-python3 "$ROOT/test/ircv3.py" "$@"
+python3 "$ROOT/test/run.py" --wait-link
+python3 "$ROOT/test/run.py" "$@"

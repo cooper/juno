@@ -180,7 +180,7 @@ did not work remotely now do. agnie introduced a
 for storing and enforcing bans (functionality missing since juno2), followed by
 [K-Line](modules.md#bankline) and [D-Line](modules.md#bandline)
 support in the form of independent modules. In addition to the existing
-[RELOAD](modules.md#Reload) command, agnie
+[RELOAD](modules.md#reload) command, agnie
 includes new ways to manage servers remotely, including
 [repository](modules.md#git) and
 [configuration](modules.md#configurationset) management directly from IRC.

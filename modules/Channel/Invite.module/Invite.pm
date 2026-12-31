@@ -53,7 +53,7 @@ our %user_numerics = (
     RPL_INVITING        => [ 341, '%s %s'                           ],
     RPL_INVITELIST      => [ 346, '%s %s'                           ],
     RPL_ENDOFINVITELIST => [ 347, '%s :End of channel invite list'  ],
-    ERR_INVITEONLYCHAN  => [ 472, '%s :You must be invited'         ]
+    ERR_INVITEONLYCHAN  => [ 473, '%s :You must be invited'         ]
 );
 
 # channel mode blocks

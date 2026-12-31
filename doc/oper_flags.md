@@ -98,11 +98,6 @@ Enable large channel ban lists (+L).
 
 Fix channel desyncs with the `MODESYNC` command.
 
-### accounts
-
-List, show and delete accounts with `ACCOUNTS`, or NickServ `LIST`, `INFO` and
-`DROP`, on a server running [Account](modules.md#account).
-
 ### fregister
 
 Register an account for someone with `FREGISTER`, or NickServ `FREGISTER`, on
@@ -113,3 +108,8 @@ a server running [Account](modules.md#registering-for-someone).
 With `fregister`, also register reserved names and names deleted too
 recently to be registered again. Names oper blocks give oper to and names the
 directory has can't be registered even so.
+
+### accounts
+
+List, show and delete accounts with `ACCOUNTS`, or NickServ `LIST`, `INFO` and
+`DROP`, on a server running [Account](modules.md#account).

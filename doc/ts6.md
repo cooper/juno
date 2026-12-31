@@ -36,7 +36,13 @@ work well with juno TS6. Other software may also be supported using
 
 Provides nickname and channel registration, plus a lot of other stuff.
 
-Specify the `ircd = 'atheme'` option in the `connect` block.
+Specify the `ircd = 'atheme'` option in the `connect` block. This also marks
+the link as services, which is what lets atheme log users in and out
+(`SU` and `SVSLOGIN` are only accepted from
+[services servers](technical/proto/ts6.md#services-servers)). If atheme isn't
+linked straight to juno (it sits behind charybdis, say, or behind another juno
+server), list its server name in `servers` of the
+[`[ services ]`](config.md#services-options) block on every juno server instead.
 
 Compile and install the
 [provided protocol module](https://github.com/cooper/juno/blob/master/extra/atheme/juno.c):
@@ -69,6 +75,10 @@ statuses, then you should use atheme's protocol mixin modules.
 Provides a multi-network IRC relay and additional miscellaneous services.
 
 In the `connect` block of your juno configuration, specify `ircd = 'pylink'`.
+This marks the link as services, and the relay's subservers behind it too. If
+PyLink is linked elsewhere on the network, list its server names (masks like
+`'*.relay'` work) in `servers` of the
+[`[ services ]`](config.md#services-options) block on every juno server instead.
 
 In the server block of your PyLink configuration, use the `protocol: ts6`.
 On PyLink 2.0+, specify `ircd: elemental`. On earlier versions, instead enable

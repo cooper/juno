@@ -120,8 +120,9 @@ sub send_burst {
 
     }; $do->($_) foreach $pool->all_servers;
 
-    # users.
-    foreach my $user ($pool->global_users) {
+    # users. this includes fake_local ones, which JELP leaves out: a TS6
+    # server sees this server's own services like it would see Atheme's.
+    foreach my $user ($pool->all_users) {
 
         # ignore users the server already knows!
         next if $user->{server} == $server || $user->{source} == $server->{sid};

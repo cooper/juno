@@ -1,0 +1,15 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "modules" : [
+         "JELP::Base"
+      ]
+   },
+   "description" : "JELP account propagation",
+   "name" : "Account::JELP",
+   "package" : "M::Account::JELP",
+   "version" : "1.0"
+}
