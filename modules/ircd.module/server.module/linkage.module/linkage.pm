@@ -122,9 +122,18 @@ sub _establish_connection {
     if ($serv{ssl}) {
         require IO::Async::SSL;
         $connect = 'SSL_connect';
+
+        # the minimum TLS version and the cipher list.
+        my ($ok, @tls_opts) = ircd::tls_opts();
+        if (!$ok) {
+            notice(connect_fail => $server_name, $tls_opts[0]);
+            return;
+        }
+
         %ssl_opts = (
             SSL_verify_mode => IO::Socket::SSL::SSL_VERIFY_NONE(),
-            on_ssl_error    => sub { ircd::_conn_close('SSL error: '.$_[1], @_) }
+            on_ssl_error    => sub { ircd::_conn_close('SSL error: '.$_[1], @_) },
+            @tls_opts
         );
         # TODO: (#28) fingerprints
     }

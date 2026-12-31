@@ -286,7 +286,13 @@ sub verify {
         warn 'Connection ->ready called prematurely';
         return 'Alien';
     }
-    
+
+    # [ ssl ] required: plain-text clients can't register.
+    # servers share ports with clients, and their links are checked apart.
+    if ($is_user && (my $err = $conn->_tls_required_error)) {
+        return $err;
+    }
+
     # force class recalculation
     delete $conn->{class_name};
     my $class = $conn->class_name;
@@ -327,6 +333,44 @@ sub verify {
     }
         
     return; # success
+}
+
+# if [ ssl ] required is on and this connection is plain text, the reason it
+# is refused, naming the TLS ports to reconnect to. otherwise nothing.
+#
+# connections from the loopback address are exempt, for bouncers and bots on
+# the same machine, unless [ ssl ] localhost_exempt is off.
+#
+sub _tls_required_error {
+    my $conn = shift;
+    return if $conn->{ssl} || !conf('ssl', 'required');
+    return if conf('ssl', 'localhost_exempt') && _is_loopback($conn->{ip});
+
+    my $reason = 'This server requires TLS';
+    my @ports  = tls_client_ports();
+    $reason .= sprintf '; reconnect to port%s %s',
+        @ports == 1 ? '' : 's', join ', ', @ports
+        if @ports;
+    return $reason;
+}
+
+# true for 127.0.0.0/8 and ::1. IPv4-mapped addresses were already unwrapped
+# and a leading colon made safe (::1 is 0::1) when the connection was made.
+sub _is_loopback {
+    my $ip = shift // return;
+    return $ip =~ m/^127\./ || $ip =~ m/^0*::(?:0*:)*0*1$/
+        || $ip =~ m/^(?:0+:){7}0*1$/;
+}
+
+# the TLS ports clients can connect to: the sslport keys of the listen blocks.
+# (prefixed keys like jelpsslport are for server links only.)
+sub tls_client_ports {
+    my %ports;
+    foreach my $addr ($conf->names_of_block('listen')) {
+        my $ports = $conf->get(['listen', $addr], 'sslport');
+        $ports{$_}++ for ref_to_list($ports);
+    }
+    return sort { $a <=> $b } keys %ports;
 }
 
 # send data

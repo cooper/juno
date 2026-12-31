@@ -1,13 +1,17 @@
 #!/bin/sh
-# Runs the integration tests in test/ircv3.py against two juno servers linked
-# with JELP, listening on free local ports in a temporary directory. Some tests
-# also link fake servers to the first: fake.test (JELP), fake6.test (TS6) and
-# services6.test (TS6, linked as atheme so it counts as services).
+# Runs the integration tests in test/cases/ (see test/README.md) against juno
+# servers listening on free local ports in a temporary directory: a.test and
+# b.test, linked with JELP, and c.test, d.test and e.test for built-in accounts.
+# Some tests also link fake servers to the first: fake.test (JELP), fake6.test
+# (TS6) and services6.test (TS6, linked as atheme so it counts as services).
 #
 # Needs perl with juno's dependencies (see README; local/ is used if present)
 # and python3.
 #
-# usage: test/run.sh [test name ...]
+# usage: test/run.sh [file or test name ...]
+#   test/run.sh                 every test
+#   test/run.sh cap monitor     the tests in cases/cap.py and cases/monitor.py
+#   test/run.sh cap_req_case_sensitive    one test
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -221,7 +225,8 @@ setup c 2 "$C_CLIENT" "$C_SERVER" e "$E_SERVER" \
     flags   = [ 'all' ]"
 
 # d.test isn't linked either. its Account has no identity provider at all,
-# only local passwords, and registrations go through a fake hook.
+# only local passwords, and registrations go through a fake hook. its TLS port
+# accepts only TLS 1.3, while a.test's has the default minimum (1.2).
 setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
 "[ accounts ]
     register         = on
@@ -229,7 +234,9 @@ setup d 3 "$D_CLIENT" "$D_SERVER" nowhere 1 '' "$D_LISTEN" Account \
     register_url    = 'http://127.0.0.1:$HOOK_PORT/register'
     register_secret  = 'hook-secret'
     register_timeout = 2
-    register_per_ip  = 2"
+    register_per_ip  = 2
+[ ssl ]
+    min_version = 'TLSv1.3'"
 
 # e.test is linked to c.test and also runs Account, with the same identity
 # provider. accounts registered on either are synced to the other, and each
@@ -250,5 +257,5 @@ export JUNO_TEST_C="$C_CLIENT" JUNO_TEST_C_SERVER="$C_SERVER" JUNO_TEST_C_TS6="$
 export JUNO_TEST_LDAP="$LDAP_PORT" JUNO_TEST_OAUTH="$OAUTH_PORT"
 export JUNO_TEST_C_LOG="$WORK/c/var/log/ircd.log"
 export JUNO_TEST_LOG="$WORK/a/var/log/ircd.log"
-python3 "$ROOT/test/ircv3.py" --wait-link
-python3 "$ROOT/test/ircv3.py" "$@"
+python3 "$ROOT/test/run.py" --wait-link
+python3 "$ROOT/test/run.py" "$@"
