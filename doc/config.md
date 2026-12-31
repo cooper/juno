@@ -419,6 +419,8 @@ can't match them. See [oper flags](oper_flags.md) and
         key         = 'etc/ssl/key.pem'
         min_version = 'TLSv1.2'                     # oldest TLS version accepted
         ciphers     = 'ECDHE+AESGCM:ECDHE+CHACHA20' # optional: TLS 1.2 cipher list
+        required    = off                           # refuse plain-text clients
+        localhost_exempt = on                       # but not from 127.0.0.1 or ::1
 
 `min_version` is `TLSv1.2` (the default) or `TLSv1.3`. Anything older is
 refused, by TLS listeners and by outgoing server links with `ssl = on`. A value
@@ -431,6 +433,15 @@ setting doesn't change.
 
 Both apply to TLS ports when they're opened, so changing them needs a restart
 for ports that are already open.
+
+With `required` on, a client on a plain-text port can't register: it gets an
+`ERROR` telling it to reconnect with TLS, naming the `sslport`s of the listen
+blocks, and is disconnected. Plain ports can stay open, so clients that land
+on one find out where to go. Connections from the loopback address (bouncers
+and bots on the same machine) are still let in unless `localhost_exempt` is
+off. Server links aren't affected, since they share ports with clients; use
+`ssl = on` in their connect blocks. Both settings take effect for the next
+connection, without a restart.
 
 ## Administrative info
 
