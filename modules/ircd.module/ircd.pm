@@ -555,6 +555,10 @@ sub setup_modules {
     D('Done loading modules');
 }
 
+# listen key prefixes for transports which modules provide, so that a port for
+# one isn't opened as a plain IRC port when the module isn't loaded
+my %transport_modules = (ws => 'WebSocket');
+
 # setup listening sockets
 sub setup_sockets {
 
@@ -563,9 +567,15 @@ sub setup_sockets {
     #
     # [ listen: 0.0.0.0 ]
     #
-    # port     = [6667..6669]
-    # sslport  = [6697, 7000]
-    # jelpport = [7001]
+    # port      = [6667..6669]
+    # sslport   = [6697, 7000]
+    # jelpport  = [7001]
+    # wsport    = [8080]        (WebSocket clients, with M::WebSocket)
+    # wssslport = [8443]        (WebSocket clients over TLS)
+    #
+    # a prefix which is a transport in %connection::transports, like ws, is a
+    # port for that transport's clients. its protocol keeps servers from
+    # linking on it.
     #
     ADDR: foreach my $addr ($conf->names_of_block('listen')) {
         my %listen = $conf->hash_of_block(['listen', $addr]);
@@ -575,6 +585,13 @@ sub setup_sockets {
             my ($prefix, $is_ssl) = ($1, $2);
             my @ports  = ref_to_list($listen{$key});
 
+            # a transport's port isn't opened without the module for it.
+            my $transport = $connection::transports{$prefix} ? $prefix : undef;
+            if (!$transport && (my $module = $transport_modules{$prefix})) {
+                L("$key needs the $module module! Not listening on @ports");
+                next KEY;
+            }
+
             # SSL?
             if ($is_ssl) {
                 load_or_reload('IO::Async::SSL',       0.14) or next KEY;
@@ -583,7 +600,7 @@ sub setup_sockets {
 
              # listen.
             foreach (@ports) {
-                listen_addr_port($addr, $_, $is_ssl);
+                listen_addr_port($addr, $_, $is_ssl, $transport);
                 $listen_protocol{$_} = $prefix if length $prefix;
             }
 
@@ -775,7 +792,7 @@ sub configure_stream {
 
 # listen on an address at a port
 sub listen_addr_port {
-    my ($addr, $port, $ssl) = @_;
+    my ($addr, $port, $ssl, $transport) = @_;
     my $ipv6 = utils::looks_like_ipv6($addr);
     my ($p_addr, $p_port) = ($ipv6 ? "[$addr]" : $addr, $ssl ? "+$port" : $port);
     my $l_key = lc "$p_addr:$p_port";
@@ -825,7 +842,8 @@ sub listen_addr_port {
         handle_class => $ssl ? 'IO::Async::SSLStream' : 'IO::Async::Stream',
         @listener_opts
     );
-    $listener->{l_key} = $l_key;
+    $listener->{l_key}     = $l_key;
+    $listener->{transport} = $transport if $transport;
     $loop->add($listener);
 
     # call ->listen() or ->SSL_listen() on the loop.
@@ -860,7 +878,7 @@ sub listen_addr_port {
         # store the listener.
         my $listener = $listeners{$l_key}{listener} = $f->get;
         configure_listener($listener);
-        L("Listening on $l_key");
+        L("Listening on $l_key".($transport ? " ($transport)" : ''));
     });
 
     return 1;
@@ -918,13 +936,31 @@ sub handle_connect {
     my ($listener, $stream) = @_;
     return unless $stream->{write_handle};
 
+    # a transport's port refuses connections once its module is unloaded.
+    my $transport = $listener->{transport};
+    if ($transport && !$connection::transports{$transport}) {
+        $stream->close_now;
+        return;
+    }
+
     # create connection object. this fails if the peer is already gone.
-    my $conn = $pool->new_connection(stream => $stream);
+    # on a transport's port, the client's address might come from a trusted
+    # proxy, so the transport starts the connection when it knows.
+    my $conn = $pool->new_connection(
+        stream => $stream,
+        later  => !!$transport
+    );
     if (!$conn) {
         $stream->close_now;
         return;
     }
     weaken( $conn->{listener} = $listener );
+
+    # the transport starts with the connection.
+    if ($transport) {
+        $conn->{transport} = $transport;
+        $connection::transports{$transport}{start}->($conn);
+    }
 
     # set up stream.
     configure_stream($stream);
@@ -949,14 +985,23 @@ sub handle_data {
     my ($stream, $buffer) = @_;
     my $conn = $pool->lookup_connection($stream) or return;
     my $is_server  = $conn->server;
+    my $data       = $$buffer;
+    $$buffer       = '';
+
+    # a transport, like WebSocket, turns the data into lines. its lines might
+    # have to be shorter, if they have no CRLF.
+    my $max_in_line = $conn->class_max('bytes_line') // 2048;
+    if (my $transport = $conn->transport) {
+        $data = $transport->{receive}->($conn, $data) // return;
+        $max_in_line -= $transport->{line_shorter_by} // 0;
+    }
 
     # fetch the values at which the limit was exceeded.
-    my $overflow_1line   =
-        (my $max_in_line = $conn->class_max('bytes_line') // 2048) + 1;
+    my $overflow_1line   = $max_in_line + 1;
     my $overflow_lines   =
         (my $max_lines   = $conn->class_max('lines_sec')  // 30  ) + 1;
 
-    foreach my $char (split '', $$buffer) {
+    foreach my $char (split '', $data) {
         my $length = length $conn->{current_line} || 0;
 
         # end of line.
@@ -1037,7 +1082,7 @@ sub handle_data {
 
     }
 
-    $$buffer = '';
+    return 0;
 }
 
 ##############

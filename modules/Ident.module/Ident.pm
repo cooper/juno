@@ -65,6 +65,13 @@ sub connection_new {
     return if $conn->{goodbye} || $conn->{ident_skip};
     return unless $conn->{stream}->write_handle;
 
+    # behind a trusted proxy, the client didn't connect to us, so there's
+    # nothing to ask its ident server about. the ident is unverified.
+    if ($conn->{proxy_ip}) {
+        $conn->{$_} = 1 for qw(ident_skip ident_tilde ident_checked);
+        return;
+    }
+
     # postpone registration.
     $conn->early_reply(NOTICE => ':*** Checking ident...');
     $conn->reg_wait('ident');

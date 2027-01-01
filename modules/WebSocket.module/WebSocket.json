@@ -1,0 +1,10 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "description" : "IRCv3 WebSocket transport for client connections",
+   "name" : "WebSocket",
+   "package" : "M::WebSocket",
+   "version" : "1.0"
+}

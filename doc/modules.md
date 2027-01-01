@@ -55,6 +55,7 @@ Module                                              | Provides
 [DNSBL](#dnsbl)                                     | Built-in DNS blacklist checking
 [LOLCAT](#lolcat)                                   | SPEEK LIEK A LOLCATZ (`LOLCAT`)
 [Utf8Only](#utf8only)                               | Enforces UTF-8 encoding on the network
+[WebSocket](#websocket)                             | IRCv3 WebSocket transport for web clients
 
 # Essentials
 
@@ -1395,3 +1396,18 @@ UTF-8 encoding is enforced on the network. See the
 
 This helps maintain consistent character encoding across the network and prevents
 encoding-related display issues.
+
+## WebSocket
+
+**WebSocket** lets web clients, such as ones running in a browser, connect
+over [IRCv3 WebSocket](https://ircv3.net/specs/extensions/websocket). It's what
+opens the `wsport` and `wssslport` listen ports; without it they're skipped
+with a warning. The list of web pages allowed to connect and the trusted
+proxies are set in the configuration: see [WebSocket](config.md#websocket) and
+[Proxies](config.md#proxies).
+
+Loading it after startup (`MODLOAD WebSocket`) opens the ports on the next
+rehash. Unloading it closes its clients' connections, since nothing else can
+read their frames, and its ports refuse new connections until it's loaded again
+or the server restarts. Reloading it, or the whole server, keeps them
+connected.

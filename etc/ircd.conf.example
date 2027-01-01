@@ -73,6 +73,7 @@
     #Setname                    # IRCv3 real name changes (SETNAME)
     #Redact                     # IRCv3 message redaction (REDACT, draft)
     #Utf8Only                   # IRCv3 UTF8ONLY: reject messages that aren't UTF-8
+    #WebSocket                  # IRCv3 WebSocket for web clients (wsport, wssslport)
     DNSBL                       # Built-in host blacklist checking
     #LOLCAT                     # SPEEK LIEK A LOLCATZ!
 
@@ -203,6 +204,32 @@
 
     port    = [ 6667..6669, 7000 ]              # unsecured listening ports
     sslport = [ 6697 ]                          # secure ports
+   #wsport    = [ 8080 ]                        # WebSocket clients (ws://)
+   #wssslport = [ 8443 ]                        # secure WebSocket (wss://)
+                                                # (both need the WebSocket module)
+
+
+# WebSocket: the web pages allowed to connect on wsport and wssslport.
+# A browser sends the page's origin; clients that aren't browsers don't, and
+# are always allowed. Wildcards are accepted. See doc/config.md#websocket.
+
+#[ websocket ]
+#
+#    origins = [ 'https://web.example.com' ]
+
+
+# WebSocket proxies: a proxy or tunnel in front of wsport or wssslport, trusted
+# to give the client's real address in a header. Only use a header the proxy
+# always sets itself. See doc/config.md#proxies for nginx, Caddy, HAProxy,
+# Cloudflare's proxy and more.
+#
+# Cloudflare Tunnel, with cloudflared on this machine:
+
+#[ proxy: cloudflared ]
+#
+#    address = [ '127.0.0.1', '::1' ]           # where the proxy connects from
+#    header  = 'CF-Connecting-IP'               # default: X-Forwarded-For
+#    secure  = on                               # https/wss clients count as secure
 
 
 # IPv6 listen
