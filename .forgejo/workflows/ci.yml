@@ -13,7 +13,8 @@ on:
 jobs:
   test:
     runs-on: macos-ci
-    timeout-minutes: 30
+    # the tests take about half an hour, and each feature's tests add to that
+    timeout-minutes: 60
     steps:
       # the token goes only to the fetch from this server; the submodules come from
       # their own public repositories without it
