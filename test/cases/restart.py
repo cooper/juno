@@ -30,28 +30,6 @@ def reload_by_hup_signal():
     assert alive(client('rm', A, caps=[])), 'no new connections after the reload'
     assert not re.search(r'uncaught exception|DIE:', log), log[-800:]
 
-# kill c.test without letting it shut down, start it again in the same
-# directory, and wait until it takes clients
-def restart_c():
-    import signal, subprocess, atexit
-    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
-    with open(os.path.join(run, 'etc', 'juno.pid')) as f:
-        pid = int(f.read().strip())
-    os.kill(pid, signal.SIGKILL)
-    time.sleep(1)
-    with open(os.path.join(run, 'out.log'), 'ab') as out:
-        p = subprocess.Popen(['perl', 'bin/ircd', run, 'NOFORK'], cwd=run,
-                             stdout=out, stderr=subprocess.STDOUT)
-    atexit.register(p.kill)
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        try:
-            if alive(client('rs', C_PORT, caps=[])):
-                return
-        except Exception:
-            time.sleep(0.5)
-    raise AssertionError('c.test did not come back after the restart')
-
 @test
 def permanent_channel_survives_restart():
     # a permanent channel comes back after a restart, empty, with its time,

@@ -1,0 +1,16 @@
+{
+   "author" : {
+      "name" : "Mitchell Cooper",
+      "website" : "https://github.com/cooper"
+   },
+   "depends" : {
+      "bases" : [
+         "UserCommands",
+         "Capabilities"
+      ]
+   },
+   "description" : "IRCv3 read markers (draft/read-marker)",
+   "name" : "ReadMarker",
+   "package" : "M::ReadMarker",
+   "version" : "1.0"
+}

@@ -306,6 +306,31 @@ def need_e():
     if not E_PORT:
         raise Skip('no e.test')
 
+# kill c.test (or another server run from a directory next to it) without
+# letting it shut down, start it again in the same directory, and wait until
+# it takes clients
+def restart_c(name='c', port=None):
+    import signal, subprocess, atexit
+    port = port or C_PORT
+    run = os.path.dirname(os.path.dirname(os.path.dirname(C_LOG)))
+    run = os.path.join(os.path.dirname(run), name)
+    with open(os.path.join(run, 'etc', 'juno.pid')) as f:
+        pid = int(f.read().strip())
+    os.kill(pid, signal.SIGKILL)
+    time.sleep(1)
+    with open(os.path.join(run, 'out.log'), 'ab') as out:
+        p = subprocess.Popen(['perl', 'bin/ircd', run, 'NOFORK'], cwd=run,
+                             stdout=out, stderr=subprocess.STDOUT)
+    atexit.register(p.kill)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        try:
+            if alive(client('rs', port, caps=[])):
+                return
+        except Exception:
+            time.sleep(0.5)
+    raise AssertionError(f'{name}.test did not come back after the restart')
+
 # a client on c.test which registers a new account, and is logged in to it
 def c_new_account(base, email='*', password='hunter2hunter2'):
     c = client(base, C_PORT, caps=['draft/account-registration'])

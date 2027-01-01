@@ -67,6 +67,7 @@ our (
     $table,         # Evented::Database certfp table
     $passwords,     # Evented::Database local password table
     $deleted,       # Evented::Database table of deleted account names
+    $markers,       # Evented::Database table of read markers (ReadMarker)
     %mechanisms,    # mechanism name => { start, data }
     %sessions,      # client UID => session hash
     %registering,   # account name => true while a registration is underway
@@ -129,6 +130,14 @@ my @deleted_format = (
     by      => 'TEXT'                   # who deleted it
 );
 
+# Evented::Database read marker table format (draft/read-marker). the
+# ReadMarker module keeps them here when this server has the accounts.
+my @marker_format = (
+    account => 'TEXT COLLATE NOCASE',   # account name
+    target  => 'TEXT',                  # channel or nick, irc_lc'd
+    time    => 'TEXT'                   # YYYY-MM-DDThh:mm:ss.sssZ
+);
+
 # FAIL REGISTER codes a registration hook may answer with
 my %hook_codes = map { $_ => 1 } qw(
     ACCOUNT_EXISTS BAD_ACCOUNT_NAME WEAK_PASSWORD UNACCEPTABLE_PASSWORD
@@ -148,6 +157,10 @@ sub init {
     # deleted account names.
     $deleted = $conf->table('account_deleted')              or return;
     $deleted->create_or_alter(@deleted_format);
+
+    # read markers, for ReadMarker.
+    $markers = $conf->table('account_read_markers')         or return;
+    $markers->create_or_alter(@marker_format);
 
     # what opers do with accounts goes to opers and the log.
     $mod->register_oper_notice(
@@ -411,7 +424,11 @@ sub succeed {
         return 1;
     }
 
-    # remote client. its server applies the login, then hears we're done.
+    # remote client. its server gets the account's read markers first, so it
+    # has them by the time the client joins anything. then it applies the
+    # login, then hears we're done.
+    M::ReadMarker::send_account_markers($s->{server}, $act_name)
+        if defined &M::ReadMarker::send_account_markers;
     my @common = ($me, $s->{server}->name);
     $s->{server}->forward(sasl_conn_info =>
         @common, $s->{uid}, '*', '*', '*', $act_name);
@@ -2027,6 +2044,9 @@ sub delete_account {
     $_->do_logout foreach @users;
     apply_delete($act_name, $when, $by);
     share_delete($act_name);
+    $markers->rows(account => $act_name)->delete;
+    M::ReadMarker::forget_account($act_name)
+        if defined &M::ReadMarker::forget_account;
     gnotice(account_delete => $user->notice_info, $act_name, scalar @users);
     $say->("Account \2$act_name\2 deleted; ".scalar(@users).
         ' client'.(@users == 1 ? '' : 's').' logged out');
@@ -2108,6 +2128,44 @@ sub logout_deleted {
         L("Logging $$user{nick} out of deleted account $act_name");
         $user->do_logout;
     }
+}
+
+####################
+### READ MARKERS ###
+################################################################################
+
+# ReadMarker keeps the accounts' read markers here, since this server has the
+# accounts. targets are irc_lc'd; times are server-time timestamps, which sort
+# in time order as strings.
+
+# an account's read marker for a target, or undef.
+sub read_marker {
+    my ($act_name, $target) = @_;
+    my ($time) = $markers->row(account => $act_name, target => $target)
+        ->select('time');
+    return $time;
+}
+
+# set an account's read marker for a target.
+sub set_read_marker {
+    my ($act_name, $target, $time) = @_;
+    $markers->row(account => $act_name, target => $target)
+        ->insert_or_update(time => $time);
+    return 1;
+}
+
+# all of an account's read markers, as target => time.
+sub read_markers {
+    my $act_name = shift;
+    return map { $_->{target} => $_->{time} }
+        $markers->rows(account => $act_name)->select_hash('target', 'time');
+}
+
+# forget an account's read markers.
+sub delete_read_markers {
+    my $act_name = shift;
+    $markers->rows(account => $act_name)->delete;
+    return 1;
 }
 
 ################

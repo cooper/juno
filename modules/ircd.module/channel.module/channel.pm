@@ -1251,7 +1251,11 @@ sub do_join_local {
 
     # if local, send topic and names.
     # with no-implicit-names, the client asks for NAMES when it wants them.
+    # modules can tell the user more about the channel first, with the
+    # local_user_joining event (draft/read-marker's MARKREAD, for one, has to
+    # come before RPL_ENDOFNAMES).
     if ($user->is_local) {
+        $channel->fire(local_user_joining => $user);
         $user->handle("TOPIC $$channel{name}") if $channel->topic;
         $channel->send_names($user)
             unless $user->has_cap('no-implicit-names');
