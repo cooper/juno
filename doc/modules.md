@@ -46,6 +46,7 @@ Module                                              | Provides
 [Eval](#eval)                                       | Evaluate Perl code from IRC (`EVAL`)
 [Git](#git)                                         | Manage Git repository from IRC (`UPDATE`, `CHECKOUT`)
 [Grant](#grant)                                     | Manage oper privileges from IRC (`GRANT`, `UNGRANT`)
+[Health](#health)                                   | Health and metrics endpoint for monitoring
 [Modules](#modules-1)                               | Manage modules from IRC (`MODLOAD`, `MODUNLOAD`, `MODRELOAD`, `MODULES`)
 [Monitor](#monitor)                                 | Client availability notifications (`MONITOR`)
 [Reload](#reload)                                   | Reload the entire server code from IRC (`RELOAD`)
@@ -1065,6 +1066,41 @@ UNGRANT <nick> <flag> [<flag> ...]
 Note that by giving an oper the `grant` flag, you are essentially giving him
 complete and total control over the IRC server, as he could easily grant
 himself all oper flags.
+
+## Health
+
+**Health** answers monitoring tools over HTTP, so they can tell whether the
+server is up and its links are connected without connecting as an IRC client.
+It's off unless the module is loaded and the
+[`[ health ]`](config.md#health-endpoint) block has a port. It listens on
+127.0.0.1 unless told otherwise, and there's no password, so keep it on an
+address only your monitoring can reach.
+
+* __`GET /health`__ - a JSON summary. The status is `200` when every link with
+  `autoconnect` is connected and `503` when one isn't; the body says which.
+* __`GET /metrics`__ - the same numbers in the
+  [Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/).
+
+It reports:
+
+* __status__ - `ok`, or `degraded` when a link with `autoconnect` is down.
+* __uptime__, __since_reload__ - seconds since the server started, and since
+  its code was last reloaded with `RELOAD` (or started, if it hasn't been).
+* __users__ - users on this server (`local`) and on the network (`global`),
+  counted as `LUSERS` counts them.
+* __connections__ - connections to this server, registered or not.
+* __channels__, __servers__ - channels and servers on the network, and how many
+  servers are linked to this one directly.
+* __links__ - every server with a `[ connect ]` block: whether it's connected,
+  whether it autoconnects, and the bytes waiting to be sent to it.
+* __messages__ - lines read from clients and servers since the module was
+  loaded, and per second over the last minute.
+* __sendq__ - bytes waiting to be sent, over all connections and the most for
+  any one.
+* __memory__ - the resident memory of the process in bytes, from
+  `/proc/self/statm` or `ps`. `null` if neither can say.
+
+Nothing it reports identifies a user: no nicknames, hosts or channel names.
 
 ## Modules
 
