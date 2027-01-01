@@ -13,8 +13,6 @@ def isupport_tokens():
     for t in ['UTF8ONLY', 'BOT']:
         assert t in toks, f'{t} missing from ISUPPORT: {sorted(toks)}'
 
-EI = 'draft/extended-isupport'
-
 # the 005s in lines. if batched, each must be in a draft/isupport batch which
 # has nothing else in it; otherwise, none may be.
 def isupport_lines(lines, batched):

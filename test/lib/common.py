@@ -3,6 +3,8 @@ from lib.harness import *
 
 CAPS = ls_caps()
 
+EI = 'draft/extended-isupport'
+
 # start SASL on an unregistered raw connection, returning what it got
 def sasl_start(s, mech):
     s.sendall(b'CAP LS 302\r\nNICK sx%d\r\nUSER u 0 * :r\r\nCAP REQ :sasl\r\n'

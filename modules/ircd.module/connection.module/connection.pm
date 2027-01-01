@@ -301,6 +301,18 @@ sub verify {
     return 'Not accepting connections'
         if !$class;
 
+    # users must log in first (SASL, or REGISTER before connecting).
+    # FAIL is sent to clients with draft/account-registration even without
+    # standard-replies, as REGISTER's replies are.
+    if ($is_user && !$conn->{sasl_account} && $conn->account_required) {
+        my @fail = ('*', ACCOUNT_REQUIRED =>
+            'You must log in to an account to connect to this server');
+        $conn->has_cap('draft/account-registration') ?
+            $conn->_send_std(FAIL => @fail) :
+            $conn->sendfail(@fail);
+        return 'Account required';
+    }
+
     # if the connection IP limit has been reached, disconnect.
     my $ip = $conn->ip;
     my $same_ip = scalar grep { $_->{ip} eq $ip } $pool->connections;
@@ -846,6 +858,29 @@ sub class_max {
     # fall back to the one defined in [limit]
     # this likely comes from default.conf
     return conf('limit', $name);
+}
+
+# true if the connection must be logged in to register as a user. the class's
+# require_account, on or off, wins over the one in [users].
+sub account_required {
+    my $conn = shift;
+    my %class = $conn->class_conf;
+    return exists $class{require_account} ?
+        $class{require_account} : conf('users', 'require_account');
+}
+
+# true if every user must log in to connect, whatever their class. this is
+# for draft/ACCOUNTREQUIRED before registration, when the class isn't known
+# yet. if any class lets users in without an account, the token is left out
+# until registration; the spec allows that, as the FAIL still tells clients.
+sub account_required_for_all {
+    conf('users', 'require_account') or return;
+    foreach my $class ($conf->names_of_block('class')) {
+        my %class = class_conf($class);
+        next if $class{requires_oper};
+        return if exists $class{require_account} && !$class{require_account};
+    }
+    return 1;
 }
 
 # fetch flags for a class
