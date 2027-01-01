@@ -3,14 +3,6 @@ from lib.harness import *
 from lib.common import *
 from lib.accounts import *
 
-def c_log_size():
-    with open(C_LOG, 'rb') as f:
-        return len(f.read())
-
-def c_log_since(pos):
-    with open(C_LOG, 'rb') as f:
-        return f.read()[pos:].decode('utf-8', 'replace')
-
 @test
 def account_admin_needs_the_flag():
     need_e()

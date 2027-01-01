@@ -291,6 +291,14 @@ def cap_ls(port):
     s.close()
     return ' '.join(ls)
 
+def c_log_size():
+    with open(C_LOG, 'rb') as f:
+        return len(f.read())
+
+def c_log_since(pos):
+    with open(C_LOG, 'rb') as f:
+        return f.read()[pos:].decode('utf-8', 'replace')
+
 E_PORT = int(os.environ.get('JUNO_TEST_E') or 0)
 
 def need_e():

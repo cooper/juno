@@ -153,7 +153,9 @@ sub out_acctinfo {
     my ($to_server, $rec) = @_;
     return if !M::Account::may_sync($to_server);
     my %tags = map { $_ => $rec->{$_} }
-        grep { defined $rec->{$_} } qw(hash email added changed ip modified origin);
+        grep { defined $rec->{$_} } qw(
+            hash email added changed ip modified origin by setup setup_expires
+        );
     $tags{certfps} = join ',', map { "$$_[0]:$$_[1]" } @{ $rec->{certfps} }
         if @{ $rec->{certfps} || [] };
     return jelp_message(
@@ -222,7 +224,9 @@ sub in_acctinfo {
     return if !M::Account::valid_account($act_name);
 
     my %rec = (account => lc $act_name);
-    foreach my $key (qw(hash email added changed ip modified origin)) {
+    foreach my $key (qw(
+        hash email added changed ip modified origin by setup setup_expires
+    )) {
         my $value = $msg->tag($key);
         $rec{$key} = $value if defined $value && length $value;
     }

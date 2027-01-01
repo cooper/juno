@@ -1306,8 +1306,12 @@ directly linked.
 ### ACCTINFO
 
 ```
-@hash=...;email=...;added=...;changed=...;ip=...;modified=...;origin=...;certfps=<fp>:<added>,... :<SID> ACCTINFO <name>
+@hash=...;email=...;added=...;changed=...;ip=...;modified=...;origin=...;by=...;setup=...;setup_expires=...;certfps=<fp>:<added>,... :<SID> ACCTINFO <name>
 ```
+
+`by`, `setup` and `setup_expires` are only on a record an oper registered with
+`FREGISTER`: who registered it, and the SHA-256 hash of its unused setup code
+with the time that code stops working.
 
 A whole account record, sent whenever anything about the account changes and
 in response to [`ACCTIDK`](#acctidk). Tags that would be empty are left out;

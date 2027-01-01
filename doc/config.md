@@ -694,6 +694,10 @@ they need is configured.
         # it be registered at once.
         delete_hold = 30
 
+        # Days the setup code of an account an oper registered (FREGISTER)
+        # works for.
+        setup_code_days = 7
+
 Account names are what the identity provider calls them, lowercased: letters,
 numbers, `.`, `_` and `-`. `oauth_allowed_clients` is optional, but without it
 any token the provider issued to any client is accepted. Keep this file
@@ -709,8 +713,9 @@ without regard to case. Besides those, anything matching `*Serv`, the
 services' nicks (`saslserv` and `nickserv`) and every account listed in an
 [oper block](#irc-operators) are reserved, so nobody can pose as a service or
 register their way into oper. An account that already has a local
-password, a certificate fingerprint, or someone logged in to it can't be
-registered again.
+password (or was registered by an oper and is waiting to be set up), a
+certificate fingerprint, or someone logged in to it can't be registered
+again.
 
 With an LDAP server or OAuth provider configured, a name also has to be
 checked against that directory before it's registered here. Otherwise someone
@@ -771,6 +776,11 @@ it `message` (if any) as a notice. On `"ok": false`, `code` is sent as a
 with `message` as its description. If the hook can't be reached, times out
 or doesn't answer with JSON, registration fails with `TEMPORARILY_UNAVAILABLE`.
 juno never falls back to registering the account locally only.
+
+An account an oper [registers for someone](modules.md#registering-for-someone)
+is sent to the hook the same way, with `ip` set to `null` and `by` saying who:
+`"by":"nick (ident@host) on server"`. If logins go through a directory, the
+hook's `message` is handed to the oper as the account's setup link.
 
 When an account is [deleted](modules.md#administration), the same URL gets
 a request to remove it, signed the same way:

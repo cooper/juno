@@ -86,6 +86,8 @@ account_show        => '%s looked up account %s'
 account_delete      => '%s deleted account %s (%d logged out)'
 account_delete_fail => '%s gave the wrong password to delete account %s'
 account_directory   => 'Account %s: %s'
+account_fregister   => '%s registered account %s (%s)'
+account_setup       => 'Account %s was set up with its setup code by %s'
 ```
 
 ## Modes

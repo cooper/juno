@@ -391,6 +391,50 @@ What's left behind:
   logged out. Someone who logs in to the name again through the directory
   takes it off the deleted list, so they aren't logged out on later links.
 
+### Registering for someone
+
+Opers with the [`fregister`](oper_flags.md#fregister) flag can register an
+account for someone who can't (their client can't, or registration is off),
+or to reserve a name for a bot or a service, on any server running Account,
+with a command or through NickServ:
+
+```
+FREGISTER <account> [email]     /msg NickServ FREGISTER <account> [email]
+```
+It works whether or not `register` is on, and doesn't count toward
+`register_per_ip`. Otherwise the name goes through the same checks as
+`REGISTER`: the name rules, the reserved names, names deleted within
+`delete_hold` days, the directory and the registration hook. The
+[`fregister_reserved`](oper_flags.md#fregister_reserved) flag lets an oper
+take reserved and recently deleted names too. Nothing lets an oper take a
+name an oper block gives oper to, since whoever got it would be an oper, or a
+name the directory has.
+
+The oper doesn't choose a password. Instead, the reply has a one-time setup
+code for the oper to hand on, and the account's owner sets a password with it:
+
+```
+/msg NickServ SETPASS <account> <setup code> <password>
+```
+That sets the account's local password and logs them in. The code works
+once, on any server running Account, for `setup_code_days` days (7 by
+default). Until it's used, nobody can
+log in to the account, and `ACCOUNTS LIST` shows it as `not set up, setup code
+pending` (or `expired`). `FREGISTER` on an account that was registered this
+way and never set up gives it a new code, and the old one stops working.
+
+With `register_url` set, the hook is asked first, as for any registration; its
+request has `"ip": null` and `"by"`, the oper who asked (see
+[registration hook](config.md#registration-hook)). Its message goes to the
+oper. If logins go through a directory (`ldap_url` or an OAuth provider) and
+the hook answered with a message, that's taken to be the account's setup
+link and there's no setup code: the account is set up in the directory. With
+no directory to log in through, there's a setup code as well.
+
+It doesn't log anyone in to the account: its owner is logged in once they've
+set a password. Every use is an [oper notice](oper_notices.md#accounts), and
+so is logged, as is each account being set up; codes and passwords never are.
+
 See [`[ accounts ]`](config.md#accounts) for the configuration.
 
 ## JELP
