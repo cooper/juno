@@ -368,6 +368,7 @@ can't match them. See [oper flags](oper_flags.md) and
         noti_server_identifier_taken
         noti_server_protocol_warning
         noti_server_protocol_error
+        noti_server_relay_insecure
         
     [ class: globop ]
 

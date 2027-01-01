@@ -63,6 +63,7 @@ our %oper_notices = (
     server_not_responding   => '%s has not replied to ping for %d seconds',
     server_protocol_warning => '%s %s',
     server_protocol_error   => '%s %s; dropping link',
+    server_relay_insecure   => 'Not relaying %s over %s: the link does not use TLS',
 
     # miscellaneous
     oper_message            => 'From %s: %s',

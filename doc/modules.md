@@ -257,13 +257,15 @@ sides of a netsplit. When the two sides come back together, the newest change
 to an account wins, a deletion wins over a record that hasn't changed since,
 and if a name was registered on both sides, the older registration wins and
 anyone logged in to the other one is logged out. Like bans, this trusts the
-servers' clocks. A server without Account doesn't relay account data, so it
-shouldn't sit between two that have it.
+servers' clocks. A juno server without Account relays account data between
+servers that have it ([relaying](technical/proto/jelp.md#relaying)), but its
+own clients can't log in. Older juno versions don't relay it.
 
 Password hashes, emails and registration addresses are sent across links, so
 **account data only goes over links that use TLS**. Over a plaintext link
-nothing is sent or accepted, and opers get an `account_no_sync` notice. To
-allow it anyway, for example between two servers on the same host, put
+nothing is sent or accepted, and opers get an `account_no_sync` notice
+(`server_relay_insecure` on a server relaying without Account). To allow it
+anyway, for example between two servers on the same host, put
 `unsafe_plaintext_accounts = on` in the `[ connect ]` block on both sides.
 
 The agent is a virtual user, named by `saslserv` in `[ services ]`

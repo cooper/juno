@@ -46,28 +46,45 @@ our %jelp_outgoing_commands = (
     acctdel  => \&out_acctdel
 );
 
+# relay says how a server without Account passes these on (see FWD in
+# jelp.md): the burst exchange goes to one server, the rest to every server.
+# all of them are sensitive, so a relaying server applies the TLS rule too.
 our %jelp_incoming_commands = (
     ACCT => {
                    # :sid ACCT        name,modified,added ...
-        params  => '-source(server) ...',
-        code    => \&in_acct
+        params    => '-source(server) ...',
+        code      => \&in_acct,
+        relay     => 'target',
+        sensitive => 1
     },
     ACCTIDK => {
                    # :sid ACCTIDK     name ...
-        params  => '-source(server) ...',
-        code    => \&in_acctidk
+        params    => '-source(server) ...',
+        code      => \&in_acctidk,
+        relay     => 'target',
+        sensitive => 1
     },
     ACCTINFO => {
                    # @hash=...;... :sid ACCTINFO name
-        params  => '-source(server) *',
-        code    => \&in_acctinfo
+        params    => '-source(server) *',
+        code      => \&in_acctinfo,
+        relay     => 'broadcast',
+        sensitive => 1
     },
     ACCTDEL => {
                    # @by=... :sid ACCTDEL name deleted
-        params  => '-source(server) * *',
-        code    => \&in_acctdel
+        params    => '-source(server) * *',
+        code      => \&in_acctdel,
+        relay     => 'broadcast',
+        sensitive => 1
     }
 );
+
+# the burst exchange can run with a server reached only through servers
+# without Account, as long as they relay.
+our %jelp_far_bursts = (ACCT => \&burst_accounts);
+
+*send_to = *M::JELP::Base::send_to;
 
 sub init {
     $pool->on('server.send_jelp_burst' => \&burst_accounts,
@@ -78,20 +95,23 @@ sub init {
     return 1;
 }
 
+# with a server linked here, or one further away (%jelp_far_bursts). for one
+# further away, the servers in between check the links after this one.
 sub burst_accounts {
     my ($server, $fire, $time) = @_;
     return 1 if $server->{accounts_negotiated}++;
 
     # this link can't carry accounts.
-    if (!M::Account::may_sync($server)) {
-        notice(account_no_sync => $server->notice_info);
+    my $link = $server->location;
+    if (!M::Account::may_sync($link)) {
+        notice(account_no_sync => $link->notice_info);
         return 1;
     }
 
     my @recs = grep defined, map M::Account::get_record($_),
         M::Account::record_names();
-    $server->forward(acct => @recs) if @recs;
-    $server->forward(acctdel => @$_) foreach M::Account::all_deleted();
+    send_to($server, acct => @recs) if @recs;
+    send_to($server, acctdel => @$_) foreach M::Account::all_deleted();
     return 1;
 }
 
@@ -176,11 +196,15 @@ sub in_acct {
             $rec->{modified} >= $modified;
         push @idk, $name;
     }
-    $server->forward(acctidk => @idk) if @idk;
+
+    # the server which sent it may be further away.
+    send_to($source_serv, acctidk => @idk) if @idk;
     return 1;
 }
 
-# ACCTIDK: send the records asked for
+# ACCTIDK: send the records asked for. they go to the server this came
+# through, which passes them on like any other ACCTINFO, so they reach the
+# server which asked even if it's further away.
 sub in_acctidk {
     my ($server, $msg, $source_serv, @names) = @_;
     return if !M::Account::may_sync($server);

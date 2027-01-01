@@ -51,6 +51,7 @@ server_reintroduced     => '%s attempted to introduce %s which already exists'
 server_identifier_taken => '%s attempted to introduce %s as SID %d, which is already taken by %s'
 server_protocol_warning => '%s %s'
 server_protocol_error   => '%s %s; dropping link'
+server_relay_insecure   => 'Not relaying %s over %s: the link does not use TLS'
 ```
 
 ## Bans

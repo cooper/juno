@@ -21,7 +21,8 @@ our ($api, $mod, $me, $pool);
 
 my %ocommands = (
     quit            => \&quit,
-    new_server      => [ \&sid, \&aum, \&acm ],
+    new_server      => [ \&sid, \&aum, \&acm, \&fwd ],
+    fwd             => \&fwd,
     new_user        => \&uid,
     nick_change     => \&nick,
     umode           => \&umode,
@@ -117,9 +118,10 @@ sub send_burst {
     # servers and mode names.
     my ($do, %done);
 
-    # first, send modes of this server.
+    # first, send modes of this server, and what it relays.
     $server->forward(add_umodes => $me);
     $server->forward(add_cmodes => $me);
+    $server->forward(fwd        => $me);
 
     # don't send info for this server or the server we're sending to.
     $done{$server} = $done{$me} = 1;
@@ -773,6 +775,16 @@ sub mlock {
     my ($to_server, $source, $channel, $mode_str) = @_;
     my $id = $source->id;
     ":$id MLOCK $$channel{name} $$channel{time} $mode_str"
+}
+
+# the commands a server handles which may be relayed, and how. nothing is sent
+# for a server that never said, such as one running an older version or
+# linked with TS6, since sending FWD at all says the server relays.
+sub fwd {
+    my ($to_server, $serv) = @_;
+    return if $to_server == $serv;
+    my $items = M::JELP::Base::fwd_items($serv) or return;
+    ":$$serv{sid} FWD".join('', map " $_", @$items)
 }
 
 $mod

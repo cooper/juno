@@ -16,6 +16,9 @@ pseudoservers.
   * [Channel names](#channel-names)
   * [Message tags](#message-tags)
 * [Propagation](#propagation)
+* [Relaying](#relaying)
+  * [The for tag](#the-for-tag)
+  * [Burst exchanges across a gap](#burst-exchanges-across-a-gap)
 * [Connection setup](#connection-setup)
   * [Burst](#burst)
 * [Modes](#modes)
@@ -118,6 +121,45 @@ where the command may or may not be propagated based on its interpretation.
 
 * _none_ - command is never sent to another server if it is received.
 
+## Relaying
+
+A server with no handler for a command relays it, unchanged, if any server has
+given it a rule in [`FWD`](#fwd):
+
+* `b` - sent to all other links.
+* `t` - sent toward the server named in the [`for` tag](#the-for-tag); dropped
+  without one.
+* `s` (after `b` or `t`) - relayed only if both links use TLS or have
+  `unsafe_plaintext_accounts` on. Otherwise it is dropped, and opers get a
+  `server_relay_insecure` notice, once per link.
+
+Commands with no rule are ignored as unknown. A server's own modules' rules
+take precedence; of rules learned from other servers, the first wins, and
+conflicts produce a warning. Learned rules never apply to commands the server
+handles itself.
+
+### The for tag
+
+```
+@for=<SID> :<source> <command> [<parameters> ...]
+```
+
+A command with a rule and a `for` tag naming another server is passed on toward
+that server and not handled by servers in between. The usual source direction
+check applies. Commands without a rule handle `for` themselves.
+
+A `for` tag is only sent if every server between the sender and the target has
+sent [`FWD`](#fwd).
+
+### Burst exchanges across a gap
+
+When a server learns that another server handles [`BAN`](#ban) or
+[`ACCT`](#acct), and the two are separated only by servers that have sent
+[`FWD`](#fwd) and don't handle it, it sends that server a `BAN` or `ACCT` with
+a `for` tag. Both servers do this. [`BANIDK`](#banidk) and
+[`ACCTIDK`](#acctidk) go back with a `for` tag; [`BANINFO`](#baninfo) and
+[`ACCTINFO`](#acctinfo) are broadcast as usual. This happens only at link time.
+
 ## Connection setup
 
 1. __Server negotiation__ - The initiator sends the [`SERVER`](#server)
@@ -149,10 +191,12 @@ A server burst consists of the following:
 2. Send out this server's mode mappings
    - [`AUM`](#aum) - our user modes
    - [`ACM`](#acm) - our channel modes
+   - [`FWD`](#fwd) - the commands we handle which may be relayed
 3. Introduce descendant servers
    - [`SID`](#sid) - child server introduction
    - [`AUM`](#aum) - add each server's user modes
    - [`ACM`](#acm) - add each server's channel modes
+   - [`FWD`](#fwd) - each server's relay rules, if it sent them
 4. Introduce users
    - [`UID`](#uid) - user introduction
    - [`OPER`](#oper) - oper flag propagation
@@ -976,6 +1020,29 @@ See [`USERINFO`](#userinfo) for fields.
 
 Each server applies the changes and passes the message on.
 
+### FWD
+
+Relay rules for the commands a server handles. See [relaying](#relaying).
+
+[Propagation](#propagation): _broadcast_
+
+```
+:<SID> FWD [<command>:<rule> ...]
+```
+
+* __SID__ - the server the rules are for
+* __command__ - a command the server handles
+* __rule__ - `b` or `t`, optionally followed by `s`
+
+Sent during [burst](#burst) after each server's [`ACM`](#acm). Sending `FWD`,
+even with no commands, means the server relays; servers which don't send it
+aren't relayed through.
+
+Example:
+```
+:2 FWD ACCT:ts ACCTDEL:bs ACCTIDK:ts ACCTINFO:bs BAN:t BANDEL:b BANIDK:t BANINFO:b
+```
+
 ### INFO
 
 Remote `INFO` request.
@@ -1189,7 +1256,8 @@ Remote `WHOIS` query.
 These commands MAY be implemented by servers but are not required. They are not
 part of the core JELP protocol implementation. If any unknown command is
 received, servers MAY choose to produce a warning but SHOULD NOT terminate the
-uplink.
+uplink. Servers which don't implement them relay them according to the rules
+given below (see [relaying](#relaying)).
 
 ### ACCT
 
@@ -1207,7 +1275,9 @@ name made on either side of a split).
 Account messages are only sent and accepted over links using TLS, unless the
 connect block has `unsafe_plaintext_accounts` on.
 
-[Propagation](#propagation): _none_
+May carry a [`for` tag](#burst-exchanges-across-a-gap).
+
+[Propagation](#propagation): _one-to-one_ (relay rule `ts`)
 
 ### ACCTDEL
 
@@ -1219,7 +1289,7 @@ An account was deleted at time `deleted`, by `who` (free text). Sent when it
 happens, and during burst for every deletion the server remembers. It is taken
 unless the receiver has a record of the account modified after `deleted`.
 
-[Propagation](#propagation): _broadcast_
+[Propagation](#propagation): _broadcast_ (relay rule `bs`)
 
 ### ACCTIDK
 
@@ -1227,9 +1297,11 @@ unless the receiver has a record of the account modified after `deleted`.
 :<SID> ACCTIDK <name> ...
 ```
 
-In response to [`ACCT`](#acct), requests the records named.
+In response to [`ACCT`](#acct), requests the records named. Sent to the
+server which sent the `ACCT`, with a [`for` tag](#the-for-tag) if it is not
+directly linked.
 
-[Propagation](#propagation): _none_
+[Propagation](#propagation): _one-to-one_ (relay rule `ts`)
 
 ### ACCTINFO
 
@@ -1245,27 +1317,37 @@ registration (same `added` and `origin`) and newer, or if it is a different
 registration that is older (ties go to the lower `origin`), and only if it
 has no deletion of the account at least as new as `modified`.
 
-[Propagation](#propagation): _broadcast_
+[Propagation](#propagation): _broadcast_ (relay rule `bs`)
 
 ### BAN
 
-During burst, lists all known global ban identifiers and the times at which
-they were last modified.
+```
+:<SID> BAN <id>,<modified> ...
+```
 
-[Propagation](#propagation): _none_
+During burst, lists all known global ban identifiers and the times at which
+they were last modified. May carry a
+[`for` tag](#burst-exchanges-across-a-gap).
+
+[Propagation](#propagation): _one-to-one_ (relay rule `t`)
 
 ### BANDEL
 
 Propagates a global ban deletion.
 
-[Propagation](#propagation): _broadcast_
+[Propagation](#propagation): _broadcast_ (relay rule `b`)
 
 ### BANIDK
 
-In response to [`BAN`](#ban) during burst, requests information for a ban the
-receiving server is not familiar with.
+```
+:<SID> BANIDK <id> ...
+```
 
-[Propagation](#propagation): _none_
+In response to [`BAN`](#ban) during burst, requests information for a ban the
+receiving server is not familiar with. Sent to the server which sent the
+`BAN`, with a [`for` tag](#the-for-tag) if it is not directly linked.
+
+[Propagation](#propagation): _one-to-one_ (relay rule `t`)
 
 ### BANINFO
 
@@ -1273,7 +1355,7 @@ Propagates a global ban.
 
 Used upon adding a new ban and during burst in response to [`BANIDK`](#banidk).
 
-[Propagation](#propagation): _broadcast_
+[Propagation](#propagation): _broadcast_ (relay rule `b`)
 
 ### MODEREP
 ### MODEREQ
