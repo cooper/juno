@@ -27,6 +27,7 @@ sub init {
     $mod->register_module_method($_) or return for qw(
         register_capability enable_capability
         disable_capability set_capability_value
+        register_client_batch
     );
 
     # we support cap-notify internally
@@ -62,6 +63,39 @@ sub register_capability {
     enable_capability($mod, undef, $name)
         unless $cap->{manual_enable};
 
+    return 1;
+}
+
+# register a type of batch which clients can send (client-batch).
+#
+#   $mod->register_client_batch('draft/multiline',
+#       cap  => 'draft/multiline',
+#       code => sub { my ($conn, $batch) = @_; ... }
+#   );
+#
+# a client can open one if it has the capability. when the batch is closed,
+# the code gets the connection and the whole batch: a hash reference with
+# ref, type, params (an array reference of the parameters after the type),
+# msg (the BATCH message which opened it) and messages (an array reference of
+# the message objects in it, in order). the response to it is labeled as a
+# whole. see connection::_client_batch().
+sub register_client_batch {
+    my ($mod, $event, $type, %opts) = @_;
+    if (!length $opts{cap} || ref $opts{code} ne 'CODE') {
+        L("client batch '$type' needs a capability and code");
+        return;
+    }
+    if ($pool->{client_batch_types}{$type}) {
+        L("client batch '$type' is already registered");
+        return;
+    }
+    $pool->{client_batch_types}{$type} = {
+        %opts,
+        type => $type,
+        cap  => lc $opts{cap}
+    };
+    $mod->list_store_add('client_batches', $type);
+    D("Registered client batch '$type'");
     return 1;
 }
 
@@ -218,6 +252,8 @@ sub on_unload {
         disable_capability($mod, undef, $name, 1);
         $pool->delete_cap($mod->name, $name);
     }
+    delete $pool->{client_batch_types}{$_}
+        for $mod->list_store_items('client_batches');
     return 1;
 }
 

@@ -217,6 +217,12 @@ Limits and maximum lengths.
     [ limit ]
 
         connection  = 100                           # max local connections
+
+        # batches clients send (see IRCv3 client-batch)
+
+        batch_lines = 100                           # lines in a batch
+        batch_bytes = 65536                         # bytes in a batch
+        batch_secs  = 10                            # seconds a batch can stay open
         
         # Maximum number of characters in:
         
@@ -230,6 +236,11 @@ Limits and maximum lengths.
 
 The `realname` limit applies to the `USER` command and [`SETNAME`](modules.md#setname).
 Longer real names are truncated by `USER` and rejected by `SETNAME`.
+
+Like the other limits on connections, the batch limits can be set for a
+connection class as `max_batch_lines`, `max_batch_bytes` and `max_batch_secs`.
+Lines of a batch also count toward the lines per second limit (`lines_sec`)
+as they arrive, not just when the batch is closed.
 
 ## Classes
 

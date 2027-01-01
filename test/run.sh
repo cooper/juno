@@ -190,6 +190,9 @@ $more_modules
 [ users ]
     automodes = '+ix'
     client_tag_deny = [ 'example/blocked', '+example/blocked', '-ok', 'example/blocked2', 'example/blocked' ]
+[ limit ]
+    batch_lines = 5
+    batch_secs  = 2
 [ services ]
     nickserv = 'NickServ'
     saslserv = 'SaslServ'
